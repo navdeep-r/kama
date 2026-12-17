@@ -1,26 +1,15 @@
-import {
-  ArrowRight,
-  FileCheck2,
-  Landmark,
-  MessageSquareText,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import onboardingVendor from "@/assets/onboarding-vendor.png";
 
 interface OnboardingScreenProps {
   onGetStarted: () => void;
+  onSignIn: () => void;
 }
 
-const VALUE_PILLARS = [
-  { icon: FileCheck2, label: "Build\nIncome Proof" },
-  { icon: MessageSquareText, label: "Personalised\nGuidance" },
-  { icon: Landmark, label: "Access\nLoans & Schemes" },
-];
-
-/** First-screen mobile onboarding with transparent hero cutout and three core pillars. */
-export function OnboardingScreen({ onGetStarted }: OnboardingScreenProps) {
+export function OnboardingScreen({ onGetStarted, onSignIn }: OnboardingScreenProps) {
   return (
-    <div className="flex min-h-full flex-col justify-between bg-background px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+    <div className="flex flex-1 flex-col justify-between gap-6 bg-background px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       {/* Brand header */}
       <header className="flex items-center gap-2.5">
         <img
@@ -35,18 +24,10 @@ export function OnboardingScreen({ onGetStarted }: OnboardingScreenProps) {
 
       {/* Main hero content */}
       <section className="my-auto flex flex-col py-4">
-        <h1 className="text-[28px] leading-[1.15] font-bold tracking-tight text-foreground">
-          From Your
-          <br />
-          Work to Financial
-          <br />
-          Opportunities
-        </h1>
-        <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-          Turn your business activity into credible financial proof, get loan
-          guidance and improve your financial readiness.
+        <h1 className="text-[2rem] leading-tight font-bold tracking-tight text-foreground">Banking with Kama</h1>
+        <p className="mt-2.5 text-base leading-relaxed text-muted-foreground">
+          Open a sandbox account, pay with a Kama address, and manage your simulated money.
         </p>
-
         {/* Background-free cutout over subtle primary glow */}
         <div className="relative mt-4 flex h-56 w-full items-end justify-center overflow-hidden">
           <div
@@ -64,30 +45,12 @@ export function OnboardingScreen({ onGetStarted }: OnboardingScreenProps) {
           />
         </div>
 
-        {/* 3 Value Pillars */}
-        <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-          {VALUE_PILLARS.map(({ icon: Icon, label }) => (
-            <div key={label} className="flex flex-col items-center gap-2">
-              <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-accent text-accent-foreground">
-                <Icon className="size-5" strokeWidth={1.9} />
-              </div>
-              <span className="whitespace-pre-line text-xs leading-snug font-medium text-foreground">
-                {label}
-              </span>
-            </div>
-          ))}
-        </div>
       </section>
 
-      {/* Primary CTA */}
-      <Button
-        type="button"
-        onClick={onGetStarted}
-        className="h-12 w-full rounded-xl bg-primary text-base font-semibold text-primary-foreground shadow-sm transition-transform active:scale-[0.98]"
-      >
-        <span>Get Started</span>
-        <ArrowRight className="ml-1.5 size-4.5" />
-      </Button>
+      <div className="bank-stack">
+        <Button type="button" onClick={onGetStarted}>Get started <ArrowRight size={18} /></Button>
+        <Button type="button" variant="ghost" onClick={onSignIn}>Sign in</Button>
+      </div>
     </div>
   );
 }

@@ -1,299 +1,180 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, Bell, CheckCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, Bell, SlidersHorizontal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { apiRequest, ApiError } from "@/lib/api";
-import { formatPaise, formatShortDate } from "@/lib/money";
-import type { Alert, Page, Transaction } from "@/types/api";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { apiRequest } from "@/lib/api";
+import { formatPaise, parseRupeesToPaise } from "@/lib/money";
+import type { AccountInfo, Alert, Page, Transaction, TransferInfo } from "@/types/api";
+import { ActionForm, LoadState, Screen, dateTime, errorText, notifyBankingChange, textField, useBankData } from "@/features/banking/controls";
 
+type ActivityTab = "transactions" | "notifications";
 interface ActivityScreenProps {
-  initialTab?: "transactions" | "notifications";
+  initialTab?: ActivityTab;
+  account?: number;
+  entry?: number;
+  back?: () => void;
+  onTransaction: (id: number) => void;
 }
 
-/** Phase 1 paginated ledger history + Phase 2 in-app notifications. */
-export function ActivityScreen({
-  initialTab = "transactions",
-}: ActivityScreenProps) {
-  const [tab, setTab] = useState<"transactions" | "notifications">(initialTab);
-  const [typeFilter, setTypeFilter] = useState<"all" | "credit" | "debit">("all");
+export function ActivityScreen({ initialTab = "transactions", account, entry, back, onTransaction }: ActivityScreenProps) {
+  const [tab, setTab] = useState(initialTab);
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [sheet, setSheet] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const accountData = useBankData<AccountInfo[]>(account ? null : "/accounts");
+  const params = new URLSearchParams({ limit: "20", ...filters });
+  const path = tab === "notifications" ? "/notifications?limit=20"
+    : `${account ? `/accounts/${account}/transactions` : "/transactions"}?${params}`;
 
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [nextCursor, setNextCursor] = useState<number | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-
-  const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadTransactions = useCallback(
-    async (cursor?: number | null) => {
-      setError(null);
-      setIsLoading(true);
-      try {
-        const params = new URLSearchParams({ limit: "20" });
-        if (typeFilter !== "all") params.set("type", typeFilter);
-        if (cursor) params.set("cursor", String(cursor));
-
-        const res = await apiRequest<Page<Transaction>>(
-          `/transactions?${params.toString()}`
-        );
-        setTransactions((prev) =>
-          cursor ? [...prev, ...res.items] : res.items
-        );
-        setNextCursor(res.next_cursor);
-        setHasMore(res.has_more);
-      } catch (err) {
-        setError(
-          err instanceof ApiError ? err.message : "Failed to load transactions."
-        );
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [typeFilter]
-  );
-
-  const loadAlerts = useCallback(async () => {
-    setError(null);
-    setIsLoading(true);
+  useEffect(() => { setTab(initialTab); }, [initialTab]);
+  const [page, setPage] = useState<{ path: string; items: (Transaction | Alert)[]; cursor: number | null }>();
+  const generation = useRef(0);
+  const [loadError, setLoadError] = useState<string>();
+  async function load(cursor?: number) {
+    const ticket = ++generation.current;
+    setBusy(true);
+    setLoadError(undefined);
     try {
-      const res = await apiRequest<Page<Alert>>("/notifications?limit=30");
-      setAlerts(res.items);
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Failed to load notifications."
-      );
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      const next = await apiRequest<Page<Transaction | Alert>>(path + (cursor ? `&cursor=${cursor}` : ""));
+      if (generation.current !== ticket) return;
+      setPage(previous => {
+        const rows = cursor && previous?.path === path ? previous.items : [];
+        const ids = new Set(rows.map(row => row.id));
+        return { path, items: [...rows, ...next.items.filter(item => !ids.has(item.id))], cursor: next.next_cursor };
+      });
+    } catch (cause) {
+      if (generation.current === ticket) setLoadError(errorText(cause));
+    } finally { if (generation.current === ticket) setBusy(false); }
+  }
 
   useEffect(() => {
-    if (tab === "transactions") {
-      loadTransactions(null);
-    } else {
-      loadAlerts();
-    }
-  }, [tab, loadTransactions, loadAlerts]);
+    if (!entry) void load();
+    const update = () => { if (!entry) void load(); };
+    window.addEventListener("kama:banking-changed", update);
+    return () => { generation.current++; window.removeEventListener("kama:banking-changed", update); };
+  }, [path, entry]);
 
-  async function handleMarkRead(id: number) {
+  async function markRead(id?: number, linkedEntry?: number) {
+    setMessage("");
     try {
-      const updated = await apiRequest<Alert>(`/notifications/${id}/read`, {
-        method: "PATCH",
-      });
-      setAlerts((prev) => prev.map((a) => (a.id === id ? updated : a)));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not mark read.");
-    }
+      if (id) {
+        const updated = await apiRequest<Alert>(`/notifications/${id}/read`, { method: "PATCH" });
+        setPage(previous => previous && { ...previous, items: previous.items.map(row => row.id === id ? updated : row) });
+      } else {
+        await apiRequest("/notifications/read-all", { method: "POST" });
+        notifyBankingChange();
+      }
+      if (linkedEntry) onTransaction(linkedEntry);
+    } catch (cause) { setMessage(errorText(cause)); }
   }
 
-  async function handleMarkAllRead() {
-    try {
-      await apiRequest<void>("/notifications/read-all", { method: "POST" });
-      const now = new Date().toISOString();
-      setAlerts((prev) => prev.map((a) => ({ ...a, read_at: a.read_at ?? now })));
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not mark all read."
-      );
-    }
+  const items = page?.path === path ? page.items : undefined;
+  const groups = new Map<string, Transaction[]>();
+  if (tab === "transactions") for (const row of (items ?? []) as Transaction[]) {
+    const day = new Date(row.created_at).toLocaleDateString("en-IN", { dateStyle: "full" });
+    const list = groups.get(day) ?? [];
+    list.push(row);
+    groups.set(day, list);
   }
 
-  return (
-    <div className="flex flex-1 flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-b border-border bg-background/95 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm">
-        <h1 className="text-lg font-bold tracking-tight">Activity</h1>
-        <p className="text-xs text-muted-foreground">
-          Ledger entries & payment alerts
-        </p>
-      </header>
-
-      <main className="flex-1 space-y-4 px-4 py-4 pb-6">
-        <Tabs
-          value={tab}
-          onValueChange={(v) => setTab(v as "transactions" | "notifications")}
-        >
-          <TabsList className="w-full">
-            <TabsTrigger value="transactions">Transactions</TabsTrigger>
-            <TabsTrigger value="notifications">Notifications</TabsTrigger>
-          </TabsList>
-
-          {error && (
-            <div className="mt-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-              {error}
-            </div>
-          )}
-
-          <TabsContent value="transactions" className="mt-3 space-y-3">
-            <div className="grid grid-cols-3 gap-2">
-              {(["all", "credit", "debit"] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setTypeFilter(f)}
-                  className={`h-9 rounded-xl border text-xs font-semibold capitalize ${
-                    typeFilter === f
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-card text-foreground"
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
-
-            {isLoading && transactions.length === 0 ? (
-              <Card className="border-border bg-card">
-                <CardContent className="p-5 text-center text-xs text-muted-foreground">
-                  Loading ledger...
-                </CardContent>
-              </Card>
-            ) : transactions.length === 0 ? (
-              <Card className="border-border bg-card">
-                <CardContent className="p-5 text-center text-xs text-muted-foreground">
-                  No matching transactions found.
-                </CardContent>
-              </Card>
-            ) : (
-              <div className="space-y-2.5">
-                {transactions.map((tx) => {
-                  const isCredit = tx.type === "credit";
-                  return (
-                    <Card key={tx.id} className="border-border bg-card">
-                      <CardContent className="flex items-center justify-between gap-3 p-3.5">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div
-                            className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${
-                              isCredit
-                                ? "bg-primary/15 text-primary"
-                                : "bg-destructive/15 text-destructive"
-                            }`}
-                          >
-                            {isCredit ? (
-                              <ArrowDownLeft className="size-4" />
-                            ) : (
-                              <ArrowUpRight className="size-4" />
-                            )}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium capitalize">
-                              {tx.description || tx.category}
-                            </p>
-                            <p className="text-xs text-muted-foreground">
-                              {formatShortDate(tx.created_at)}
-                              {tx.balance_after !== null &&
-                                ` · Bal ${formatPaise(tx.balance_after)}`}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="shrink-0 text-right">
-                          <p
-                            className={`text-sm font-semibold ${
-                              isCredit ? "text-primary" : "text-destructive"
-                            }`}
-                          >
-                            {isCredit ? "+" : "-"}
-                            {formatPaise(tx.amount)}
-                          </p>
-                          <Badge variant="outline" className="mt-0.5 text-[10px]">
-                            {tx.category}
-                          </Badge>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  );
-                })}
-
-                {hasMore && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={isLoading}
-                    onClick={() => loadTransactions(nextCursor)}
-                    className="h-11 w-full rounded-xl text-xs"
-                  >
-                    {isLoading ? "Loading..." : "Load More"}
-                  </Button>
-                )}
-              </div>
-            )}
-          </TabsContent>
-
-          <TabsContent value="notifications" className="mt-3 space-y-3">
-            {alerts.some((a) => !a.read_at) && (
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleMarkAllRead}
-                  className="h-9 gap-1.5 text-xs text-primary"
-                >
-                  <CheckCheck className="size-4" />
-                  Mark all read
-                </Button>
-              </div>
-            )}
-
-            {isLoading && alerts.length === 0 ? (
-              <Card className="border-border bg-card">
-                <CardContent className="p-5 text-center text-xs text-muted-foreground">
-                  Loading alerts...
-                </CardContent>
-              </Card>
-            ) : alerts.length === 0 ? (
-              <Card className="border-border bg-card">
-                <CardContent className="p-5 text-center text-xs text-muted-foreground">
-                  No alerts yet.
-                </CardContent>
-              </Card>
-            ) : (
-              alerts.map((alert) => {
-                const unread = alert.read_at === null;
-                return (
-                  <Card
-                    key={alert.id}
-                    className={`border-border ${
-                      unread ? "bg-accent" : "bg-card"
-                    }`}
-                  >
-                    <CardContent className="flex items-center justify-between gap-3 p-3.5">
-                      <div className="flex items-center gap-3">
-                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                          <Bell className="size-4" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-medium capitalize">
-                            {alert.event.replace(/_/g, " ")}
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            Entry #{alert.entry_id} ·{" "}
-                            {formatShortDate(alert.created_at)}
-                          </p>
-                        </div>
-                      </div>
-                      {unread && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleMarkRead(alert.id)}
-                          className="h-8 text-xs text-primary"
-                        >
-                          Read
-                        </Button>
-                      )}
-                    </CardContent>
-                  </Card>
-                );
-              })
-            )}
-          </TabsContent>
-        </Tabs>
-      </main>
+  return <Screen title={account ? "Account activity" : "Activity"} back={back}>
+    <div className="bank-stack">
+      {!account && <div className="bank-actions">
+        <Button aria-pressed={tab === "transactions"} variant={tab === "transactions" ? "default" : "outline"} onClick={() => setTab("transactions")}>Transactions</Button>
+        <Button aria-pressed={tab === "notifications"} variant={tab === "notifications" ? "default" : "outline"} onClick={() => setTab("notifications")}><Bell /> Notifications</Button>
+      </div>}
+      {message && <p role="alert" className="bank-error">{message}</p>}
+      {tab === "transactions" ? <div className="bank-actions">
+        {["", "credit", "debit"].map((type, index) => <Button key={type} variant={(filters.type ?? "") === type ? "default" : "outline"}
+          aria-pressed={(filters.type ?? "") === type} onClick={() => setFilters(old => {
+            const next = { ...old };
+            if (type) next.type = type; else delete next.type;
+            return next;
+          })}>{["All", "Incoming", "Outgoing"][index]}</Button>)}
+        <Button variant="ghost" onClick={() => setSheet(true)}><SlidersHorizontal /> Filters</Button>
+      </div> : <Button variant="outline" onClick={() => markRead()}>Mark all as read</Button>}
+      {!items && <LoadState error={loadError} reload={() => load()} />}
+      {items && loadError && <p role="alert" className="bank-error">{loadError}</p>}
+      {items?.length === 0 && <p className="bank-muted">{tab === "transactions" ? "No transactions match." : "You’re all caught up."}</p>}
+      {tab === "transactions" ? [...groups].map(([day, rows]) => <section key={day}>
+        <h2 className="bank-muted">{day}</h2>
+        <ul>{rows.map(item => <li key={item.id}>
+          <button type="button" className="transaction-row" onClick={() => onTransaction(item.id)}>
+            <span className="transaction-icon">{item.type === "credit" ? <ArrowDownLeft aria-hidden /> : <ArrowUpRight aria-hidden />}</span>
+            <span><strong>{item.description || item.category}</strong><small>{item.type === "credit" ? "Incoming" : "Outgoing"} · Account #{item.account_id}</small></span>
+            <strong>{item.type === "credit" ? "+" : "−"}{formatPaise(Math.abs(item.amount))}</strong>
+          </button>
+        </li>)}</ul>
+      </section>) : <ul className="bank-list">{(items as Alert[] | undefined)?.map(alert => <li key={alert.id}>
+        <div><strong className="capitalize">{alert.event.replace(/_/g, " ")}</strong>
+          <p>{dateTime(alert.created_at)}</p>{!alert.read_at && <Badge>Unread</Badge>}</div>
+        <div className="bank-actions">
+          <Button variant="outline" onClick={() => markRead(alert.id, alert.entry_id)}>View activity</Button>
+          {!alert.read_at && <Button variant="ghost" onClick={() => markRead(alert.id)}>Mark read</Button>}
+        </div>
+      </li>)}</ul>}
+      {items && page?.cursor != null && <Button disabled={busy} variant="outline" onClick={() => load(page.cursor ?? undefined)}>{busy ? "Loading…" : "Load more"}</Button>}
     </div>
-  );
+    <Sheet open={sheet} onOpenChange={setSheet}>
+      <SheetContent side="bottom" className="rounded-t-2xl pb-6">
+        <SheetHeader><SheetTitle>Filter transactions</SheetTitle></SheetHeader>
+        <ActionForm label="Apply filters" submit={form => {
+          const next: Record<string, string> = filters.type ? { type: filters.type } : {};
+          for (const key of ["category", "q", "from_date", "to_date", "account_id"]) {
+            const val = textField(form, key);
+            if (val) next[key] = val;
+          }
+          for (const key of ["min_amount", "max_amount"]) {
+            const value = textField(form, key);
+            if (!value) continue;
+            const amount = parseRupeesToPaise(value);
+            if (amount == null && !/^0(?:\.0{1,2})?$/.test(value)) throw new Error("Enter valid minimum and maximum amounts.");
+            next[key] = String(amount ?? 0);
+          }
+          if (next.from_date && next.to_date && next.from_date > next.to_date) throw new Error("Choose an end date after the start date.");
+          if (next.min_amount && next.max_amount && Number(next.min_amount) > Number(next.max_amount)) throw new Error("Minimum amount exceeds maximum amount.");
+          setFilters(next);
+          setSheet(false);
+        }}>
+          <label>Search<input name="q" type="search" defaultValue={filters.q} /></label>
+          <label>Category<select aria-label="Category" name="category" defaultValue={filters.category ?? ""}>
+            <option value="">All categories</option><option>deposit</option><option>withdrawal</option><option>transfer</option><option>legacy</option>
+          </select></label>
+          {!account && <label>Account<select aria-label="Account" name="account_id" defaultValue={filters.account_id ?? ""}>
+            <option value="">All accounts</option>{accountData.data?.map(a => <option value={a.id} key={a.id}>{a.nickname || "Kama INR"} · {a.account_number.slice(-4)}</option>)}
+          </select></label>}
+          <label>From date<input type="date" name="from_date" defaultValue={filters.from_date} /></label>
+          <label>To date<input type="date" name="to_date" defaultValue={filters.to_date} /></label>
+          <label>Minimum amount (₹)<input name="min_amount" inputMode="decimal" defaultValue={filters.min_amount === undefined ? "" : (Number(filters.min_amount) / 100).toFixed(2)} /></label>
+          <label>Maximum amount (₹)<input name="max_amount" inputMode="decimal" defaultValue={filters.max_amount === undefined ? "" : (Number(filters.max_amount) / 100).toFixed(2)} /></label>
+        </ActionForm>
+        <Button variant="ghost" onClick={() => { setFilters({}); setSheet(false); }}>Clear filters</Button>
+      </SheetContent>
+    </Sheet>
+  </Screen>;
+}
+
+export function TransactionDetail({ id, back, dispute }: { id: number; back: () => void; dispute: (entry: Transaction) => void }) {
+  const item = useBankData<Transaction>(`/transactions/${id}`);
+  const related = useBankData<TransferInfo>(item.data?.transfer_id ? `/transfers/${item.data.transfer_id}` : null);
+  const row = item.data;
+  return <Screen title="Transaction details" back={back}>
+    {!row ? <LoadState error={item.error} reload={item.reload} /> : <div className="bank-stack">
+      <div className="bank-result"><span>{row.type === "credit" ? "Money in" : "Money out"}</span><strong>{formatPaise(Math.abs(row.amount))}</strong></div>
+      <dl className="bank-details">
+        <div><dt>Category</dt><dd className="capitalize">{row.category}</dd></div>
+        <div><dt>Time</dt><dd>{dateTime(row.created_at)}</dd></div>
+        <div><dt>Account</dt><dd>#{row.account_id}</dd></div>
+        {row.description && <div><dt>Description</dt><dd>{row.description}</dd></div>}
+        {row.balance_after != null && <div><dt>Balance after transaction</dt><dd>{formatPaise(row.balance_after)}</dd></div>}
+        {row.reference_number && <div><dt>Reference</dt><dd>{row.reference_number}</dd></div>}
+        {row.transfer_id && <div><dt>Related transfer</dt><dd>#{row.transfer_id}</dd></div>}
+        {related.data && <div><dt>Transfer status</dt><dd>{related.data.status}</dd></div>}
+      </dl>
+      {related.error && <p role="status">{related.error}</p>}
+      {row.type === "debit" && <Button variant="outline" onClick={() => dispute(row)}>Dispute this debit</Button>}
+    </div>}
+  </Screen>;
 }

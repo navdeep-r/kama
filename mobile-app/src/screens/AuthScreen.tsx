@@ -10,12 +10,13 @@ import { ApiError } from "@/lib/api";
 
 interface AuthScreenProps {
   onBack?: () => void;
+  initialMode?: "login" | "register";
 }
 
 /** Branded mobile authentication screen with top hero illustration and docked form sheet. */
-export function AuthScreen({ onBack }: AuthScreenProps) {
+export function AuthScreen({ onBack, initialMode = "login" }: AuthScreenProps) {
   const { login, register } = useAuth();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
 
   const [identifier, setIdentifier] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -40,7 +41,7 @@ export function AuthScreen({ onBack }: AuthScreenProps) {
     } catch (err) {
       setError(
         err instanceof ApiError
-          ? err.message
+          ? err.status === 401 ? "Username or password is incorrect." : err.message
           : "Unable to reach the server. Check your connection."
       );
     } finally {
@@ -80,7 +81,7 @@ export function AuthScreen({ onBack }: AuthScreenProps) {
   }
 
   return (
-    <div className="flex min-h-full flex-col bg-gradient-to-b from-primary/10 via-primary/5 to-background text-foreground">
+    <div className="flex flex-1 flex-col bg-gradient-to-b from-primary/10 via-primary/5 to-background text-foreground">
       {/* Top Hero Header */}
       <div className="px-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-5">
         <header className="flex items-center justify-between">
@@ -131,7 +132,7 @@ export function AuthScreen({ onBack }: AuthScreenProps) {
               : "Set up your secure INR banking profile in under a minute."}
           </p>
 
-          <div className="mt-3 flex items-center justify-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground">
               <Zap className="size-3 text-primary" />
               Instant INR
@@ -159,7 +160,7 @@ export function AuthScreen({ onBack }: AuthScreenProps) {
           </TabsList>
 
           {error && (
-            <div className="mt-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive">
+            <div role="alert" className="mt-3 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive">
               {error}
             </div>
           )}

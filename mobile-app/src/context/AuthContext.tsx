@@ -8,8 +8,8 @@ import {
 } from "react";
 import {
   apiRequest,
-  clearStoredTokens,
-  getStoredTokens,
+  endSession,
+  refreshAccessToken,
   storeTokens,
 } from "@/lib/api";
 import type { Profile, Tokens, UserProfile } from "@/types/api";
@@ -18,6 +18,8 @@ interface AuthContextValue {
   user: UserProfile | null;
   isHydrating: boolean;
   isAuthenticated: boolean;
+  sessionState: "expired" | "unavailable" | null;
+  restoreSession: () => void;
   login: (identifier: string, password: string) => Promise<void>;
   register: (
     username: string,
@@ -34,6 +36,8 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isHydrating, setIsHydrating] = useState(true);
+  const [sessionState, setSessionState] = useState<"expired" | "unavailable" | null>(null);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
 
   const refreshProfile = useCallback(async () => {
     const profile = await apiRequest<UserProfile>("/users/me");
@@ -41,21 +45,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const { accessToken, refreshToken } = getStoredTokens();
-    if (!accessToken && !refreshToken) {
-      setIsHydrating(false);
-      return;
-    }
-
-    refreshProfile()
+    let active = true;
+    const expire = () => {
+      setUser(null);
+      setSessionState("expired");
+    };
+    window.addEventListener("kama:session-expired", expire);
+    refreshAccessToken()
+      .then((token) => active && token ? refreshProfile() : undefined)
       .catch(() => {
-        clearStoredTokens();
-        setUser(null);
+        if (active) setSessionState("unavailable");
       })
       .finally(() => {
-        setIsHydrating(false);
+        if (active) setIsHydrating(false);
       });
-  }, [refreshProfile]);
+    return () => {
+      active = false;
+      window.removeEventListener("kama:session-expired", expire);
+    };
+  }, [refreshProfile, restoreAttempt]);
+
+  const restoreSession = useCallback(() => {
+    setIsHydrating(true);
+    setSessionState(null);
+    setRestoreAttempt(attempt => attempt + 1);
+  }, []);
 
   const login = useCallback(
     async (identifier: string, password: string) => {
@@ -64,8 +78,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         body: { identifier: identifier.trim(), password },
         skipAuth: true,
       });
-      storeTokens(tokens);
+      await storeTokens(tokens);
       await refreshProfile();
+      setSessionState(null);
     },
     [refreshProfile]
   );
@@ -83,27 +98,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    const { refreshToken } = getStoredTokens();
-    try {
-      await apiRequest<void>("/auth/logout", {
-        method: "POST",
-        body: refreshToken ? { refresh_token: refreshToken } : {},
-      });
-    } catch {
-      // Clear local session even if server session already expired
-    } finally {
-      clearStoredTokens();
-      setUser(null);
-    }
+    await endSession(false);
+    setUser(null);
   }, []);
 
   const logoutAll = useCallback(async () => {
-    try {
-      await apiRequest<void>("/auth/logout-all", { method: "POST" });
-    } finally {
-      clearStoredTokens();
-      setUser(null);
-    }
+    await endSession(true);
+    setUser(null);
   }, []);
 
   return (
@@ -112,6 +113,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         isHydrating,
         isAuthenticated: user !== null,
+        sessionState,
+        restoreSession,
         login,
         register,
         logout,

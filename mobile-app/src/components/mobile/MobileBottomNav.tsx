@@ -1,35 +1,33 @@
 import {
   Activity,
   Home,
-  LayoutGrid,
-  Plus,
-  Wallet,
+  CircleUserRound,
+  CreditCard,
+  ScanLine,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type MobileTabId = "home" | "accounts" | "activity" | "more";
+export type MobileTabId = "home" | "activity" | "scan" | "cards" | "profile";
 
 interface MobileBottomNavProps {
   activeTab: MobileTabId;
   onTabChange: (tab: MobileTabId) => void;
-  onActionPress?: () => void;
 }
 
 const LEFT_TABS: { id: MobileTabId; label: string; icon: typeof Home }[] = [
   { id: "home", label: "Home", icon: Home },
-  { id: "accounts", label: "Accounts", icon: Wallet },
+  { id: "activity", label: "Activity", icon: Activity },
 ];
 
 const RIGHT_TABS: { id: MobileTabId; label: string; icon: typeof Home }[] = [
-  { id: "activity", label: "Activity", icon: Activity },
-  { id: "more", label: "More", icon: LayoutGrid },
+  { id: "cards", label: "Cards", icon: CreditCard },
+  { id: "profile", label: "Profile", icon: CircleUserRound },
 ];
 
-/** Fixed bottom navigation dock that sits outside the scroll container so content never hides behind it. */
+/** Sticky bottom navigation within the document flow. */
 export function MobileBottomNav({
   activeTab,
   onTabChange,
-  onActionPress,
 }: MobileBottomNavProps) {
   const renderTab = ({
     id,
@@ -48,14 +46,14 @@ export function MobileBottomNav({
         onClick={() => onTabChange(id)}
         aria-current={isActive ? "page" : undefined}
         className={cn(
-          "flex min-h-11 min-w-14 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 transition-all active:scale-[0.95]",
+          "flex min-h-11 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-1 text-center transition-colors",
           isActive
             ? "font-semibold text-primary"
             : "font-medium text-muted-foreground"
         )}
       >
         <Icon className="size-5" strokeWidth={isActive ? 2.25 : 1.75} />
-        <span className="text-[11px] leading-none">{label}</span>
+        <span className="max-w-full text-xs leading-tight [overflow-wrap:anywhere]">{label}</span>
       </button>
     );
   };
@@ -63,18 +61,22 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Primary navigation"
-      className="z-20 shrink-0 border-t border-border bg-background/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
+      className="kama-navigation z-20 shrink-0 border-t border-border bg-background px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
     >
-      <div className="flex items-center justify-around">
+      <div className="grid grid-cols-5 items-center justify-items-stretch">
         {LEFT_TABS.map(renderTab)}
 
         <button
           type="button"
-          onClick={onActionPress}
-          aria-label="Send money"
-          className="flex size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-transform active:scale-[0.94]"
+          onClick={() => onTabChange("scan")}
+          aria-label="Scan & Pay"
+          aria-current={activeTab === "scan" ? "page" : undefined}
+          className="flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 text-center font-semibold text-primary"
         >
-          <Plus className="size-5.5" strokeWidth={2.5} />
+          <span className="grid min-h-11 w-full max-w-11 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
+            <ScanLine className="size-5.5" strokeWidth={2.5} />
+          </span>
+          <span className="max-w-full text-xs leading-tight [overflow-wrap:anywhere]">Scan & Pay</span>
         </button>
 
         {RIGHT_TABS.map(renderTab)}

@@ -3,15 +3,14 @@
  * All monetary amounts from/to the backend are integer paise (e.g. 20000 = ₹200.00).
  */
 
-const inrFormatter = new Intl.NumberFormat("en-IN", {
-  style: "currency",
-  currency: "INR",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
+const wholeRupees = new Intl.NumberFormat("en-IN");
 
 export function formatPaise(paise: number): string {
-  return inrFormatter.format(paise / 100);
+  if (!Number.isSafeInteger(paise)) return "Amount unavailable";
+  const absolute = Math.abs(paise);
+  const fraction = absolute % 100;
+  const whole = (absolute - fraction) / 100;
+  return `${paise < 0 ? "-" : ""}₹${wholeRupees.format(whole)}.${String(fraction).padStart(2, "0")}`;
 }
 
 /**

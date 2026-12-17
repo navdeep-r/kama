@@ -1,321 +1,116 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { LogOut, Shield, Smartphone, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { useState } from "react";
+import { KeyRound, LogOut, Smartphone, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { useAuth } from "@/context/AuthContext";
-import {
-  apiRequest,
-  ApiError,
-  getApiBaseUrl,
-  setApiBaseUrlOverride,
-} from "@/lib/api";
-import { formatShortDate } from "@/lib/money";
+import { useAvatar } from "@/features/banking/avatar";
+import { ActionForm, LoadState, Screen, dateTime, errorText, textField, useBankData } from "@/features/banking/controls";
+import { apiRequest, clearStoredTokens, getApiBaseUrl, setApiBaseUrlOverride } from "@/lib/api";
 import type { SessionInfo } from "@/types/api";
 
 interface ProfileScreenProps {
   onOpenSmsReader: () => void;
+  onPin: () => void;
+  onBeneficiaries: () => void;
 }
 
-/** Phase 2 Profile management + Auth sessions + Password + Server URL + SMS Reader PoC. */
-export function ProfileScreen({ onOpenSmsReader }: ProfileScreenProps) {
+export function ProfileScreen({ onOpenSmsReader, onPin, onBeneficiaries }: ProfileScreenProps) {
   const { user, logout, logoutAll, refreshProfile } = useAuth();
+  const avatar = useAvatar(user?.avatar_url, user?.updated_at);
+  const sessions = useBankData<SessionInfo[]>("/auth/sessions");
+  const [status, setStatus] = useState("");
+  const [working, setWorking] = useState(false);
+  const [hide, setHide] = useState(() => localStorage.getItem("kama-hide-balance") === "yes");
 
-  const [fullName, setFullName] = useState(user?.full_name || "");
-  const [phoneNumber, setPhoneNumber] = useState(user?.phone_number || "");
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
-
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-
-  const [isSaving, setIsSaving] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    apiRequest<SessionInfo[]>("/auth/sessions")
-      .then(setSessions)
-      .catch(() => {});
-  }, []);
-
-  async function handleSaveProfile(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setFeedback(null);
-
-    const payload: Record<string, string> = {};
-    if (fullName.trim()) payload.full_name = fullName.trim();
-    if (phoneNumber.trim()) payload.phone_number = phoneNumber.trim();
-    if (Object.keys(payload).length === 0) {
-      setError("Enter a name or E.164 phone number (+91...).");
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      await apiRequest("/users/me", { method: "PATCH", body: payload });
-      await refreshProfile();
-      setFeedback("Profile updated.");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Update failed.");
-    } finally {
-      setIsSaving(false);
-    }
+  async function signOut(all: boolean) {
+    if (working || (all && !window.confirm("Sign out from every device?"))) return;
+    setWorking(true);
+    try { await (all ? logoutAll() : logout()); }
+    catch (cause) { setStatus(errorText(cause)); }
+    finally { setWorking(false); }
   }
 
-  async function handleChangePassword(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setFeedback(null);
-    if (newPassword.length < 8) {
-      setError("New password must be at least 8 characters.");
-      return;
-    }
-    setIsSaving(true);
-    try {
-      await apiRequest("/auth/password", {
-        method: "PUT",
-        body: {
-          current_password: currentPassword,
-          new_password: newPassword,
-        },
-      });
-      setCurrentPassword("");
-      setNewPassword("");
-      setFeedback("Password updated.");
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Password update failed."
-      );
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  async function handleRevokeSession(id: string) {
-    try {
-      await apiRequest(`/auth/sessions/${id}`, { method: "DELETE" });
-      setSessions((prev) => prev.filter((s) => s.id !== id));
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not revoke session."
-      );
-    }
-  }
-
-  function handleSaveServerUrl() {
-    setApiBaseUrlOverride(serverUrl);
-    setFeedback(`API URL set to ${getApiBaseUrl()}`);
-  }
-
-  return (
-    <div className="flex flex-1 flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-b border-border bg-background/95 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm">
-        <h1 className="text-lg font-bold tracking-tight">More & Profile</h1>
-        <p className="text-xs text-muted-foreground">
-          @{user?.username} · {user?.email}
-        </p>
-      </header>
-
-      <main className="flex-1 space-y-4 px-4 py-4 pb-6">
-        {feedback && (
-          <div className="rounded-xl border border-primary/30 bg-primary/10 px-3.5 py-2.5 text-xs font-medium text-primary">
-            {feedback}
-          </div>
-        )}
-        {error && (
-          <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs font-medium text-destructive">
-            {error}
-          </div>
-        )}
-
-        {/* Local Android SMS Reader PoC */}
-        <Card className="border-border bg-card">
-          <CardContent className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-primary/12 text-primary">
-                <Smartphone className="size-5" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold">Android SMS Reader</p>
-                <p className="text-xs text-muted-foreground">
-                  Local TRAI registry PoC
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={onOpenSmsReader}
-              className="h-9 rounded-xl text-xs font-semibold"
-            >
-              Open
-            </Button>
-          </CardContent>
-        </Card>
-
-        {/* Edit Profile */}
-        <Card className="border-border bg-card">
-          <CardContent>
-            <h2 className="mb-3 text-sm font-semibold">Profile Details</h2>
-            <form onSubmit={handleSaveProfile} className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="prof-name" className="text-xs">
-                  Full Name
-                </Label>
-                <Input
-                  id="prof-name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Ravi Kumar"
-                  className="h-11 bg-background"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="prof-phone" className="text-xs">
-                  Phone Number (E.164)
-                </Label>
-                <Input
-                  id="prof-phone"
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+919876543210"
-                  className="h-11 bg-background"
-                />
-              </div>
-              <Button
-                type="submit"
-                disabled={isSaving}
-                className="h-11 w-full rounded-xl bg-primary font-semibold text-primary-foreground"
-              >
-                Save Profile
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-
-        {/* Change Password */}
-        <Card className="border-border bg-card">
-          <CardContent>
-            <h2 className="mb-3 text-sm font-semibold">Change Password</h2>
-            <form onSubmit={handleChangePassword} className="space-y-3">
-              <Input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Current password"
-                className="h-11 bg-background"
-              />
-              <Input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (min 8 chars)"
-                className="h-11 bg-background"
-              />
-              <Button
-                type="submit"
-                variant="secondary"
-                disabled={isSaving}
-                className="h-11 w-full rounded-xl font-semibold"
-              >
-                Update Password
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-
-        {/* Active Sessions */}
-        <Card className="border-border bg-card">
-          <CardContent className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <Shield className="size-4 text-primary" />
-              <h2 className="text-sm font-semibold">
-                Active Sessions ({sessions.length})
-              </h2>
-            </div>
-            {sessions.map((s) => (
-              <div
-                key={s.id}
-                className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background p-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="outline" className="text-[10px] uppercase">
-                      {s.client}
-                    </Badge>
-                    <span className="text-muted-foreground">
-                      {formatShortDate(s.created_at)}
-                    </span>
-                  </div>
-                  <p className="mt-1 truncate text-[11px] text-muted-foreground">
-                    {s.user_agent || "Device session"}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => handleRevokeSession(s.id)}
-                  className="size-8 shrink-0 text-destructive"
-                >
-                  <Trash2 className="size-4" />
-                </Button>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-
-        {/* API Endpoint Config */}
-        <Card className="border-border bg-card">
-          <CardContent className="space-y-2.5">
-            <Label htmlFor="api-url" className="text-xs font-semibold">
-              Backend API URL
-            </Label>
-            <div className="flex gap-2">
-              <Input
-                id="api-url"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                className="h-10 bg-background text-xs"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleSaveServerUrl}
-                className="h-10 rounded-xl px-3 text-xs"
-              >
-                Save
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Sign Out Actions */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={logout}
-            className="h-11 gap-1.5 rounded-xl text-xs font-semibold text-destructive"
-          >
-            <LogOut className="size-4" />
-            Sign Out
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={logoutAll}
-            className="h-11 rounded-xl text-xs font-semibold"
-          >
-            Sign Out All
-          </Button>
-        </div>
-      </main>
+  return <Screen title="Profile">
+    <div className="bank-stack">
+      <div className="profile-identity">
+        {avatar ? <img src={avatar} alt="" /> : <span aria-hidden>{user?.username.slice(0, 2).toUpperCase()}</span>}
+        <div><h2>{user?.full_name || user?.username}</h2><p>@{user?.username}</p><p className="bank-muted">{user?.email}</p></div>
+      </div>
+      {status && <p role="status">{status}</p>}
+      <ActionForm label="Save profile" submit={async form => {
+        const values = {
+          full_name: textField(form, "name") || null, phone_number: textField(form, "phone") || null,
+        };
+        await apiRequest("/users/me", { method: "PATCH", body: values });
+        await refreshProfile();
+        setStatus("Profile saved.");
+      }}>
+        <label>Full name<input name="name" autoComplete="name" defaultValue={user?.full_name ?? ""} maxLength={100} /></label>
+        <label>Phone number<input name="phone" type="tel" autoComplete="tel" placeholder="+91" defaultValue={user?.phone_number ?? ""} /></label>
+      </ActionForm>
+      <ActionForm label="Upload profile photo" submit={async form => {
+        const file = form.get("file");
+        if (!(file instanceof File) || !file.size) throw new Error("Choose a photo to upload.");
+        await apiRequest("/users/me/avatar", { method: "POST", body: form });
+        await refreshProfile();
+        setStatus("Profile photo updated.");
+      }}>
+        <label>Profile photo<input name="file" type="file" accept="image/png,image/jpeg" required /></label>
+      </ActionForm>
+      <div className="bank-actions">
+        <Button variant="outline" onClick={onPin}><KeyRound /> Transaction PIN</Button>
+        <Button variant="outline" onClick={onBeneficiaries}><Users /> Saved recipients</Button>
+        <Button variant="outline" onClick={onOpenSmsReader}><Smartphone /> Android SMS reader</Button>
+      </div>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={hide} onChange={event => {
+        setHide(event.target.checked);
+        localStorage.setItem("kama-hide-balance", event.target.checked ? "yes" : "no");
+      }} /> Hide balance on Home</label>
+      <h2>Change password</h2>
+      <ActionForm label="Update password and sign out" submit={async form => {
+        await apiRequest("/auth/password", { method: "PUT", body: {
+          current_password: String(form.get("current") ?? ""), new_password: String(form.get("new") ?? ""),
+        } });
+        await clearStoredTokens();
+        window.dispatchEvent(new Event("kama:session-expired"));
+      }}>
+        <label>Current password<input name="current" type="password" autoComplete="current-password" required /></label>
+        <label>New password<input name="new" type="password" minLength={8} maxLength={256} autoComplete="new-password" required /></label>
+      </ActionForm>
+      <h2>Active sessions</h2>
+      {!sessions.data ? <LoadState error={sessions.error} reload={sessions.reload} /> : <ul className="bank-list">
+        {sessions.data.map(session => <li key={session.id}>
+          <div><strong className="capitalize">{session.client}</strong><p>{session.user_agent || "Device session"}</p>
+            <p>Started {dateTime(session.created_at)}</p><p>Expires {dateTime(session.expires_at)}</p></div>
+          <Button variant="destructive" onClick={async () => {
+            if (working || !window.confirm("Revoke this session?")) return;
+            setWorking(true);
+            try {
+              await apiRequest(`/auth/sessions/${session.id}`, { method: "DELETE" });
+              await refreshProfile();
+              sessions.reload();
+            } catch (cause) { setStatus(errorText(cause)); }
+            finally { setWorking(false); }
+          }} disabled={working}>Revoke session</Button>
+        </li>)}
+        {!sessions.data.length && <li>No active sessions returned.</li>}
+      </ul>}
+      <details>
+        <summary className="py-3">Sandbox server settings</summary>
+        <ActionForm label="Sign out and change server" submit={async form => {
+          const next = new URL(textField(form, "server"));
+          if (next.protocol !== "https:" && next.protocol !== "http:") throw new Error("Enter an HTTP or HTTPS server URL.");
+          if (next.username || next.password || next.search || next.hash) throw new Error("Use a server URL without credentials, a query, or a fragment.");
+          if (!window.confirm("Change the sandbox server and sign out of your current session?")) return;
+          await logout();
+          setApiBaseUrlOverride(next.href);
+        }}>
+          <label>Backend API URL<input name="server" type="url" defaultValue={getApiBaseUrl()} required /></label>
+        </ActionForm>
+      </details>
+      <div className="bank-actions">
+        <Button disabled={working} variant="outline" onClick={() => signOut(false)}><LogOut /> Sign out</Button>
+        <Button disabled={working} variant="destructive" onClick={() => signOut(true)}>Sign out all devices</Button>
+      </div>
     </div>
-  );
+  </Screen>;
 }

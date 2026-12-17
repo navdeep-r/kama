@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowDownToLine,
+  ArrowLeft,
   ArrowUpFromLine,
   CreditCard,
   FileText,
@@ -23,14 +24,19 @@ import {
   apiDownloadText,
   apiRequest,
   ApiError,
-  newIdempotencyKey,
 } from "@/lib/api";
 import { formatPaise, formatShortDate, parseRupeesToPaise } from "@/lib/money";
-import type { AccountInfo, StatementInfo, Transaction } from "@/types/api";
+import { androidExport, exportOnAndroid, saveFile } from "@/features/banking/export";
+import { PaymentReview, type Payment } from "@/features/banking/PaymentReview";
+import { LoadState, Screen, useBankData, dateTime } from "@/features/banking/controls";
+import type { AccountInfo, Page, StatementInfo, Transaction } from "@/types/api";
 
 /** Phase 1 Account lifecycle + Deposit/Withdrawal + Phase 2 Statements. */
-export function AccountsScreen() {
+export function AccountsScreen({ initialAction, onBack, onDetails }: {
+  initialAction?: "deposit" | "withdraw"; onBack: () => void; onDetails: (id: number) => void;
+}) {
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
+  const openedShortcut = useRef(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -44,6 +50,14 @@ export function AccountsScreen() {
     "deposit" | "withdraw" | "rename" | "statements" | null
   >(null);
   const [amountInput, setAmountInput] = useState("");
+  const [payment, setPayment] = useState<Payment>();
+  const [cashCursor, setCashCursor] = useState<number>();
+  const cashHistory = useBankData<Page<Transaction>>(actionType === "deposit" || actionType === "withdraw"
+    ? `/${actionType === "deposit" ? "deposits" : "withdrawals"}?limit=10${cashCursor ? `&cursor=${cashCursor}` : ""}` : null);
+  const [fromDate, setFromDate] = useState(() => new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10));
+  const [toDate, setToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [downloading, setDownloading] = useState<number>();
+  const [statementCursor, setStatementCursor] = useState<number | null>(null);
   const [renameInput, setRenameInput] = useState("");
   const [statements, setStatements] = useState<StatementInfo[]>([]);
   const [statementFormat, setStatementFormat] = useState<"csv" | "pdf">("csv");
@@ -63,9 +77,15 @@ export function AccountsScreen() {
     }
   }, []);
 
+  useEffect(() => { loadAccounts(); }, [loadAccounts]);
   useEffect(() => {
-    loadAccounts();
-  }, [loadAccounts]);
+    const account = accounts.find(item => item.status === "active");
+    if (initialAction && account && !openedShortcut.current) {
+      openedShortcut.current = true;
+      setActionAccount(account);
+      setActionType(initialAction);
+    }
+  }, [initialAction, accounts]);
 
   async function handleOpenAccount(e: FormEvent) {
     e.preventDefault();
@@ -125,31 +145,24 @@ export function AccountsScreen() {
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const endpoint =
-        actionType === "deposit" ? "/deposits" : "/withdrawals";
-      await apiRequest<Transaction>(endpoint, {
-        method: "POST",
-        idempotencyKey: newIdempotencyKey(),
-        body: { account_id: actionAccount.id, amount: paise },
-      });
-      setAmountInput("");
-      setActionType(null);
-      setFeedback(
-        actionType === "deposit"
-          ? `Deposited ${formatPaise(paise)}.`
-          : `Withdrew ${formatPaise(paise)}.`
-      );
-      await loadAccounts();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Transaction failed.");
-    } finally {
-      setIsSubmitting(false);
+    if (actionType === "withdraw" && paise > actionAccount.balance) {
+      setError("The withdrawal exceeds your available balance.");
+      return;
     }
+    setPayment({
+      title: actionType === "deposit" ? "Simulated deposit" : "Simulated withdrawal",
+      path: actionType === "deposit" ? "/deposits" : "/withdrawals",
+      recipient: actionAccount.nickname || "Kama INR", source: `•••• ${actionAccount.account_number.slice(-4)}`,
+      amount: paise, body: { account_id: actionAccount.id, amount: paise }, receiptEntry: true,
+    });
   }
 
   async function handleCloseAccount(acc: AccountInfo) {
+    if (acc.balance !== 0) {
+      setError("An account can only be closed when its balance is zero.");
+      return;
+    }
+    if (!window.confirm("Close this account permanently?")) return;
     setError(null);
     try {
       await apiRequest<AccountInfo>(`/accounts/${acc.id}/close`, {
@@ -164,15 +177,16 @@ export function AccountsScreen() {
     }
   }
 
-  async function openStatements(acc: AccountInfo) {
+  async function openStatements(acc: AccountInfo, cursor?: number) {
     setActionAccount(acc);
     setActionType("statements");
     setError(null);
     try {
-      const list = await apiRequest<StatementInfo[]>(
-        `/accounts/${acc.id}/statements`
+      const list = await apiRequest<Page<StatementInfo>>(
+        `/accounts/${acc.id}/statements?limit=15${cursor ? `&cursor=${cursor}` : ""}`
       );
-      setStatements(list);
+      setStatements(cursor ? previous => [...previous, ...list.items] : list.items);
+      setStatementCursor(list.next_cursor);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : "Failed to load statements."
@@ -185,21 +199,14 @@ export function AccountsScreen() {
     setError(null);
     setIsSubmitting(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const from = new Date(Date.now() - 30 * 86400_000)
-        .toISOString()
-        .slice(0, 10);
       await apiRequest<StatementInfo>(
         `/accounts/${actionAccount.id}/statements`,
         {
           method: "POST",
-          body: { from_date: from, to_date: today, format: statementFormat },
+          body: { from_date: fromDate, to_date: toDate, format: statementFormat },
         }
       );
-      const list = await apiRequest<StatementInfo[]>(
-        `/accounts/${actionAccount.id}/statements`
-      );
-      setStatements(list);
+      await openStatements(actionAccount);
       setFeedback(`Statement (${statementFormat.toUpperCase()}) generated.`);
     } catch (err) {
       setError(
@@ -210,32 +217,41 @@ export function AccountsScreen() {
     }
   }
 
-  async function handleDownloadStatement(stmt: StatementInfo) {
+  async function handleDownloadStatement(stmt: StatementInfo, share = false) {
+    if (downloading) return;
     setError(null);
+    setDownloading(stmt.id);
     try {
-      const res = await apiDownloadText(`/statements/${stmt.id}/download`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `kama-statement-${stmt.id}.${stmt.format}`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const result = await apiDownloadText(`/statements/${stmt.id}/download`);
+      const blob = await result.blob();
+      const name = `kama-statement-${stmt.id}.${stmt.format}`;
+      if (share && androidExport) await exportOnAndroid(blob, name, true);
+      else await saveFile(blob, name);
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Statement download failed."
-      );
+      setError(err instanceof Error ? err.message : "Statement download failed.");
+    } finally {
+      setDownloading(undefined);
     }
   }
 
+  if (payment) return <PaymentReview payment={payment}
+    back={() => setPayment(undefined)} done={() => {
+      setPayment(undefined);
+      setActionType(null);
+      setAmountInput("");
+      void loadAccounts();
+    }} />;
   return (
     <div className="flex flex-1 flex-col bg-background text-foreground">
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-background/95 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm">
-        <div>
+        <div className="flex min-w-0 items-center gap-2">
+          <Button variant="ghost" size="icon" type="button" aria-label="Back" onClick={onBack}><ArrowLeft /></Button>
+          <div>
           <h1 className="text-lg font-bold tracking-tight">INR Accounts</h1>
           <p className="text-xs text-muted-foreground">
             Balances, funding & statements
           </p>
+          </div>
         </div>
         <Button
           type="button"
@@ -329,6 +345,7 @@ export function AccountsScreen() {
                         type="button"
                         onClick={() => {
                           setActionAccount(acc);
+                          setCashCursor(undefined);
                           setActionType("deposit");
                           setAmountInput("");
                           setError(null);
@@ -343,6 +360,7 @@ export function AccountsScreen() {
                         variant="outline"
                         onClick={() => {
                           setActionAccount(acc);
+                          setCashCursor(undefined);
                           setActionType("withdraw");
                           setAmountInput("");
                           setError(null);
@@ -369,6 +387,9 @@ export function AccountsScreen() {
                       >
                         <Pencil className="size-3.5" />
                         Rename
+                      </button>
+                      <button type="button" onClick={() => onDetails(acc.id)} className="min-h-11 text-primary">
+                        Account details
                       </button>
                       <button
                         type="button"
@@ -397,7 +418,7 @@ export function AccountsScreen() {
       </main>
 
       {/* Open Account Sheet */}
-      <Sheet open={openSheet} onOpenChange={setOpenSheet}>
+      <Sheet open={openSheet} onOpenChange={open => { setError(null); setOpenSheet(open); }}>
         <SheetContent
           side="bottom"
           className="mx-auto max-w-[430px] rounded-t-3xl bg-background px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
@@ -405,6 +426,7 @@ export function AccountsScreen() {
           <SheetHeader className="text-left">
             <SheetTitle>Open INR Account</SheetTitle>
           </SheetHeader>
+          {error && <p role="alert" className="bank-error">{error}</p>}
           <form onSubmit={handleOpenAccount} className="mt-4 space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="acc-nick" className="text-xs">
@@ -450,6 +472,7 @@ export function AccountsScreen() {
             </SheetTitle>
           </SheetHeader>
 
+          {error && <p role="alert" className="bank-error">{error}</p>}
           {actionType === "statements" ? (
             <div className="mt-4 space-y-3">
               <div className="flex items-center gap-2">
@@ -457,27 +480,31 @@ export function AccountsScreen() {
                   <button
                     key={fmt}
                     type="button"
+                    aria-pressed={statementFormat === fmt}
                     onClick={() => setStatementFormat(fmt)}
-                    className={`h-10 flex-1 rounded-xl border text-xs font-semibold uppercase ${
+                    className={`min-h-11 flex-1 rounded-xl border text-xs font-semibold ${
                       statementFormat === fmt
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-border bg-card text-foreground"
                     }`}
                   >
-                    {fmt}
+                    {fmt.toUpperCase()}
                   </button>
                 ))}
-                <Button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleRequestStatement}
-                  className="h-10 rounded-xl px-4 text-xs font-semibold"
-                >
-                  {isSubmitting ? "Generating..." : "Generate (30d)"}
-                </Button>
               </div>
-
-              <div className="max-h-60 space-y-2 overflow-y-auto">
+              <div className="bank-stack">
+                <label>From date<input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} /></label>
+                <label>To date<input type="date" value={toDate} min={fromDate} onChange={e => setToDate(e.target.value)} /></label>
+              </div>
+              <Button
+                type="button"
+                disabled={isSubmitting || !fromDate || !toDate || fromDate > toDate}
+                onClick={handleRequestStatement}
+                className="w-full rounded-xl"
+              >
+                {isSubmitting ? "Generating…" : "Generate statement"}
+              </Button>
+              <div className="space-y-2">
                 {statements.length === 0 ? (
                   <p className="py-4 text-center text-xs text-muted-foreground">
                     No statements requested yet.
@@ -486,7 +513,7 @@ export function AccountsScreen() {
                   statements.map((s) => (
                     <div
                       key={s.id}
-                      className="flex items-center justify-between rounded-xl border border-border bg-card p-3 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 text-xs"
                     >
                       <div>
                         <p className="font-semibold uppercase">
@@ -497,21 +524,28 @@ export function AccountsScreen() {
                           {formatShortDate(s.created_at)})
                         </p>
                       </div>
+                      <div className="bank-actions">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={Boolean(downloading)}
                         onClick={() => handleDownloadStatement(s)}
                         className="h-9 rounded-lg text-xs"
                       >
-                        Download
+                        {downloading === s.id ? "Preparing…" : "Download"}
                       </Button>
+                      {androidExport && <Button type="button" variant="outline" disabled={Boolean(downloading)}
+                        onClick={() => handleDownloadStatement(s, true)}>Share</Button>}
+                      </div>
                     </div>
                   ))
                 )}
               </div>
+              {statementCursor != null && actionAccount && <Button onClick={() => openStatements(actionAccount, statementCursor)}>Load older statements</Button>}
             </div>
           ) : (
+            <>
             <form onSubmit={handleCashSubmit} className="mt-4 space-y-4">
               {actionType === "rename" ? (
                 <div className="space-y-1.5">
@@ -549,9 +583,38 @@ export function AccountsScreen() {
                 {isSubmitting ? "Processing..." : "Confirm"}
               </Button>
             </form>
+            {(actionType === "deposit" || actionType === "withdraw") && <section className="bank-stack">
+              <h3>Simulated cash history</h3>
+              {!cashHistory.data ? <LoadState error={cashHistory.error} reload={cashHistory.reload} /> :
+                <ul className="bank-list">{cashHistory.data.items.map(row =>
+                  <li key={row.id}>{dateTime(row.created_at)} <strong>{formatPaise(row.amount)}</strong></li>
+                )}{cashHistory.data.items.length === 0 && <li>No cash movements yet.</li>}</ul>}
+              {cashHistory.data?.next_cursor != null && <Button onClick={() => setCashCursor(cashHistory.data?.next_cursor ?? undefined)}>Older movements</Button>}
+              {cashCursor && <Button onClick={() => setCashCursor(undefined)}>Latest movements</Button>}
+            </section>}
+            </>
           )}
         </SheetContent>
       </Sheet>
     </div>
   );
+}
+
+
+export function AccountDetails({ id, back, history }: { id: number; back: () => void; history: () => void }) {
+  const account = useBankData<AccountInfo>(`/accounts/${id}`);
+  const balance = useBankData<{ balance: number; currency: string }>(`/accounts/${id}/balance`);
+  return <Screen title="Account details" back={back}>
+    {!account.data || !balance.data ? <LoadState error={account.error ?? balance.error} reload={() => { account.reload(); balance.reload(); }} /> :
+      <div className="bank-stack">
+        <div className="bank-result"><span>{account.data.nickname ?? "Kama INR"}</span><strong>{formatPaise(balance.data.balance)}</strong></div>
+        <dl className="bank-details">
+          <div><dt>Account number</dt><dd>{account.data.account_number}</dd></div>
+          <div><dt>Currency</dt><dd>{balance.data.currency}</dd></div>
+          <div><dt>Status</dt><dd>{account.data.status}</dd></div>
+          <div><dt>Opened</dt><dd>{dateTime(account.data.created_at)}</dd></div>
+        </dl>
+        <Button variant="outline" onClick={history}>Account activity</Button>
+      </div>}
+  </Screen>;
 }

@@ -25,9 +25,9 @@ export function MobileTopBar({
       <button
         type="button"
         onClick={onAvatarClick}
-        className="flex min-h-11 items-center gap-3 rounded-full pr-2 text-left transition-transform active:scale-[0.98]"
+        className="flex min-h-11 min-w-0 items-center gap-3 rounded-full pr-2 text-left"
       >
-        <Avatar className="size-10 border border-border">
+        <Avatar className="size-10 shrink-0 border border-border">
           {avatarUrl && (
             <AvatarImage
               src={avatarUrl}
@@ -39,9 +39,9 @@ export function MobileTopBar({
             {initials}
           </AvatarFallback>
         </Avatar>
-        <div className="leading-tight">
+        <div className="min-w-0 leading-tight">
           <p className="text-xs text-muted-foreground">Welcome back,</p>
-          <p className="max-w-[180px] truncate text-base font-semibold tracking-tight text-foreground">
+          <p className="text-base font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">
             {displayName}
           </p>
         </div>

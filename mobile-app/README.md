@@ -10,6 +10,20 @@ pnpm build
 pnpm tauri android dev
 ```
 
+For browser development, start the migrated FastAPI backend and pass its URL
+with `VITE_API_BASE_URL=http://localhost:8000 pnpm dev`. Open
+`http://localhost:1420` so both browser origins use the same hostname for the
+refresh cookie. For Android, configure `VITE_API_BASE_URL` with an API address
+reachable from the device. The Android emulator can reach host loopback services
+at `10.0.2.2` in a debug build.
+
+Android stores its refresh credential using Android Keystore-backed encryption.
+Browser sessions use the backend's HttpOnly refresh cookie. Other Tauri targets
+currently retain a native session in memory for the lifetime of the app.
+
+See the [banking integration matrix](INTEGRATION.md) for the 86 OpenAPI operations.
+All banking workflows use the sandbox API and simulated money.
+
 ## Live Google Pay Notification Capture (Android)
 
 Kama can capture completed Google Pay India (`com.google.android.apps.nbu.paisa.user`) INR payment notifications on-device and show them in **Recent GPay activity** on the Home screen without manual refresh.

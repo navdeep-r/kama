@@ -4,12 +4,16 @@ import {
   ArrowUpRight,
   Eye,
   EyeOff,
-  PieChart,
-  Plus,
+  HandCoins,
+  LayoutGrid,
+  Receipt,
+  Landmark,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  ScanLine,
+  Wallet,
   RefreshCw,
   Send,
-  Smartphone,
-  Wallet,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +26,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { MobileTopBar } from "@/components/mobile/MobileTopBar";
+import { useAvatar } from "@/features/banking/avatar";
+import { useBankData } from "@/features/banking/controls";
+import type { MandateInfo, PaymentRequestInfo } from "@/types/banking";
 import { useAuth } from "@/context/AuthContext";
 import { GpayActivity } from "@/features/gpay/GpayActivity";
 import { apiRequest, ApiError } from "@/lib/api";
@@ -38,7 +45,8 @@ interface HomeScreenProps {
   onOpenTransfer: () => void;
   onOpenActivity: (initialTab?: "transactions" | "notifications") => void;
   onOpenProfile: () => void;
-  onOpenSmsReader: () => void;
+  onService: (page: "scan" | "requests" | "deposit" | "withdraw" | "bills" | "bank" | "services" | "insights" | "mandates") => void;
+  onTransaction: (entry: number) => void;
 }
 
 /** Real neobank-grade Home Dashboard wired to Phase 2 /dashboard, /cashflow, /spending, and /notifications. */
@@ -47,14 +55,18 @@ export function HomeScreen({
   onOpenTransfer,
   onOpenActivity,
   onOpenProfile,
-  onOpenSmsReader,
+  onService,
+  onTransaction,
 }: HomeScreenProps) {
   const { user } = useAuth();
+  const avatar = useAvatar(user?.avatar_url, user?.updated_at);
+  const pending = useBankData<PaymentRequestInfo[]>("/payment-requests?role=payer&status=pending");
+  const mandates = useBankData<MandateInfo[]>("/mandates?status=active");
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [cashflow, setCashflow] = useState<Cashflow | null>(null);
   const [spending, setSpending] = useState<Spending | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [hideBalance, setHideBalance] = useState(false);
+  const [hideBalance, setHideBalance] = useState(() => localStorage.getItem("kama-hide-balance") === "yes");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
@@ -86,6 +98,13 @@ export function HomeScreen({
 
   useEffect(() => {
     loadDashboard();
+    const refreshVisible = () => { if (document.visibilityState === "visible") void loadDashboard(); };
+    document.addEventListener("visibilitychange", refreshVisible);
+    window.addEventListener("kama:banking-changed", loadDashboard);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("kama:banking-changed", loadDashboard);
+    };
   }, [loadDashboard]);
 
   const displayName = user?.full_name || user?.username || "User";
@@ -95,16 +114,20 @@ export function HomeScreen({
 
   const quickActions = [
     { label: "Send", icon: Send, onClick: onOpenTransfer },
-    { label: "Accounts", icon: Wallet, onClick: onOpenAccounts },
-    { label: "Insights", icon: PieChart, onClick: () => setInsightsOpen(true) },
-    { label: "SMS Scan", icon: Smartphone, onClick: onOpenSmsReader },
+    { label: "Scan & Pay", icon: ScanLine, onClick: () => onService("scan") },
+    { label: "Request", icon: HandCoins, onClick: () => onService("requests") },
+    { label: "Deposit", icon: ArrowDownToLine, onClick: () => onService("deposit") },
+    { label: "Withdraw", icon: ArrowUpFromLine, onClick: () => onService("withdraw") },
+    { label: "Pay bills", icon: Receipt, onClick: () => onService("bills") },
+    { label: "Bank transfer", icon: Landmark, onClick: () => onService("bank") },
+    { label: "More services", icon: LayoutGrid, onClick: () => onService("services") },
   ];
 
   return (
     <div className="flex flex-1 flex-col bg-background text-foreground">
       <MobileTopBar
         displayName={displayName}
-        avatarUrl={user?.avatar_url}
+        avatarUrl={avatar}
         unreadCount={unreadCount}
         onAvatarClick={onOpenProfile}
         onNotificationClick={() => onOpenActivity("notifications")}
@@ -112,7 +135,7 @@ export function HomeScreen({
 
       <main className="flex-1 space-y-5 px-4 pb-6">
         {error && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
             <span>{error}</span>
             <Button
               type="button"
@@ -127,12 +150,12 @@ export function HomeScreen({
         )}
 
         {/* Neobank Balance Card */}
-        <Card className="relative overflow-hidden border-0 bg-gradient-to-br from-primary via-primary to-secondary py-5 text-primary-foreground shadow-md">
+        <Card className="kama-balance relative overflow-hidden border-0 bg-primary py-5 text-primary-foreground shadow-sm">
           <CardContent className="space-y-4 px-5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-md bg-primary-foreground/15 px-2 py-0.5 text-[11px] font-semibold tracking-wide uppercase">
-                  Kama INR
+                  {primaryAccount?.nickname ?? "Kama INR"}
                 </span>
                 {primaryAccount && (
                   <span className="font-mono text-[11px] text-primary-foreground/80">
@@ -145,7 +168,7 @@ export function HomeScreen({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  onClick={() => setHideBalance((v) => !v)}
+                  onClick={() => setHideBalance(v => { localStorage.setItem("kama-hide-balance", v ? "no" : "yes"); return !v; })}
                   aria-label={hideBalance ? "Show balance" : "Hide balance"}
                   className="size-8 rounded-full text-primary-foreground/90 hover:bg-primary-foreground/15"
                 >
@@ -175,7 +198,7 @@ export function HomeScreen({
                 Available Balance
               </p>
               <p className="mt-1 text-3xl font-bold tracking-tight tabular-nums">
-                {isLoading && !dashboard
+                {!dashboard
                   ? "—"
                   : hideBalance
                     ? "₹ ••••••"
@@ -183,19 +206,19 @@ export function HomeScreen({
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-stretch gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={onOpenAccounts}
-                className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary-foreground/18 text-xs font-semibold text-primary-foreground transition-transform active:scale-[0.97]"
+                className="flex min-h-11 min-w-24 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary-foreground/18 px-2 text-center text-xs font-semibold text-primary-foreground"
               >
-                <Plus className="size-4" />
-                Add Money
+                <Wallet className="size-4" />
+                Accounts
               </button>
               <button
                 type="button"
                 onClick={onOpenTransfer}
-                className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary-foreground text-xs font-semibold text-secondary transition-transform active:scale-[0.97]"
+                className="flex min-h-11 min-w-24 flex-1 items-center justify-center gap-1.5 rounded-xl bg-primary-foreground px-2 text-center text-xs font-semibold text-secondary"
               >
                 <Send className="size-3.5" />
                 Send
@@ -207,7 +230,7 @@ export function HomeScreen({
         {/* Horizontal Quick Action Strip */}
         <section
           aria-label="Quick actions"
-          className="grid grid-cols-4 gap-2 text-center"
+          className="grid grid-cols-4 gap-2 text-center md:grid-cols-8"
         >
           {quickActions.map(({ label, icon: Icon, onClick }) => (
             <button
@@ -216,7 +239,7 @@ export function HomeScreen({
               onClick={onClick}
               className="flex flex-col items-center gap-1.5 rounded-2xl py-1 transition-transform active:scale-[0.95]"
             >
-              <div className="flex size-12 items-center justify-center rounded-2xl border border-border bg-card text-primary shadow-2xs">
+              <div className="flex size-11 max-w-full items-center justify-center rounded-2xl border border-border bg-card text-primary shadow-2xs">
                 <Icon className="size-5" strokeWidth={1.9} />
               </div>
               <span className="text-[11px] font-medium text-foreground">
@@ -226,6 +249,15 @@ export function HomeScreen({
           ))}
         </section>
 
+        {Boolean(pending.data?.length || mandates.data?.length) && <div className="bank-actions">
+          {Boolean(pending.data?.length) && <Button variant="outline" onClick={() => onService("requests")}>{pending.data?.length} pending requests</Button>}
+          {Boolean(mandates.data?.length) && <Button variant="outline" onClick={() => onService("mandates")}>{mandates.data?.length} active mandates</Button>}
+        </div>}
+
+        <div className="bank-actions">
+          <Button variant="ghost" onClick={() => onService("insights")}>View cash-flow insights</Button>
+          {spending && <Button variant="ghost" onClick={() => setInsightsOpen(true)}>Spending summary</Button>}
+        </div>
         {/* Monthly Cashflow Strip */}
         {cashflow && (
           <Card className="border-border bg-card py-3.5">
@@ -297,9 +329,9 @@ export function HomeScreen({
                             )}
                           </div>
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-medium capitalize">
+                            <button className="min-h-11 text-left text-sm font-medium capitalize" onClick={() => onTransaction(tx.id)}>
                               {tx.description || tx.category}
-                            </p>
+                            </button>
                             <p className="text-[11px] text-muted-foreground">
                               {formatShortDate(tx.created_at)} · {tx.category}
                             </p>
@@ -311,8 +343,7 @@ export function HomeScreen({
                               isCredit ? "text-primary" : "text-foreground"
                             }`}
                           >
-                            {isCredit ? "+" : "-"}
-                            {formatPaise(tx.amount)}
+                            {isCredit ? "+" : "−"}{formatPaise(Math.abs(tx.amount))}
                           </p>
                           <Badge
                             variant="outline"

@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ArrowLeft, BookmarkPlus, CheckCircle2, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, Search, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { apiRequest, ApiError, newIdempotencyKey } from "@/lib/api";
+import { apiRequest, ApiError } from "@/lib/api";
 import { formatPaise, parseRupeesToPaise } from "@/lib/money";
+import { PaymentReview } from "@/features/banking/PaymentReview";
 import type {
   AccountInfo,
   Preview,
   Recipient,
   SavedRecipient,
-  TransferInfo,
 } from "@/types/api";
 
 interface TransferScreenProps {
@@ -31,7 +31,6 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
   const [amountInput, setAmountInput] = useState("");
   const [description, setDescription] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [receipt, setReceipt] = useState<TransferInfo | null>(null);
 
   const [saveNickname, setSaveNickname] = useState("");
   const [isLoading, setIsLoading] = useState(true);
@@ -66,7 +65,6 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
     e.preventDefault();
     setError(null);
     setPreview(null);
-    setReceipt(null);
     const uname = lookupUsername.trim();
     if (!uname) {
       setError("Enter a recipient username.");
@@ -119,31 +117,6 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
     }
   }
 
-  async function handleConfirmTransfer() {
-    if (!fromAccountId || !recipient || !preview) return;
-    setError(null);
-    setIsBusy(true);
-    try {
-      const res = await apiRequest<TransferInfo>("/transfers", {
-        method: "POST",
-        idempotencyKey: newIdempotencyKey(),
-        body: {
-          from_account_id: fromAccountId,
-          to_account_id: recipient.account_id,
-          amount: preview.amount,
-          description: description.trim() || null,
-        },
-      });
-      setReceipt(res);
-      setPreview(null);
-      onSuccess?.();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Transfer failed.");
-    } finally {
-      setIsBusy(false);
-    }
-  }
-
   async function handleSaveBeneficiary() {
     if (!recipient || !saveNickname.trim()) return;
     setError(null);
@@ -167,6 +140,7 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
   }
 
   async function handleDeleteBeneficiary(id: number) {
+    if (!window.confirm("Remove this saved recipient?")) return;
     setError(null);
     try {
       await apiRequest<void>(`/beneficiaries/${id}`, { method: "DELETE" });
@@ -178,6 +152,17 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
     }
   }
 
+  if (preview && fromAccountId) {
+    const source = accounts.find(account => account.id === fromAccountId);
+    const body = { from_account_id: fromAccountId, to_account_id: preview.account_id,
+      amount: preview.amount, description: description.trim() || null };
+    return <PaymentReview payment={{
+      title: "Kama transfer", path: "/transfers", recipient: `@${preview.username}`,
+      source: source?.nickname || "Kama INR", amount: preview.amount,
+      details: body.description ?? undefined, body,
+      challenge: { operation: "transfer", from_account_id: fromAccountId, to_account_id: preview.account_id, amount: preview.amount },
+    }} back={() => setPreview(null)} done={onBack} activity={onSuccess ? () => onSuccess() : undefined} />;
+  }
   return (
     <div className="flex min-h-full flex-col bg-background text-foreground">
       <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-border bg-background/95 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur-sm">
@@ -206,27 +191,7 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
           </div>
         )}
 
-        {receipt ? (
-          <Card className="border-primary/40 bg-card">
-            <CardContent className="space-y-3 p-5 text-center">
-              <CheckCircle2 className="mx-auto size-10 text-primary" />
-              <h2 className="text-lg font-bold">Transfer Complete</h2>
-              <p className="text-2xl font-bold text-primary">
-                {formatPaise(receipt.amount)}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Ref: {receipt.reference_number}
-              </p>
-              <Button
-                type="button"
-                onClick={onBack}
-                className="h-11 w-full rounded-xl bg-primary text-primary-foreground"
-              >
-                Done
-              </Button>
-            </CardContent>
-          </Card>
-        ) : isLoading ? (
+        {isLoading ? (
           <Card className="border-border bg-card">
             <CardContent className="p-5 text-center text-xs text-muted-foreground">
               Loading accounts...
@@ -400,30 +365,6 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
                       />
                     </div>
 
-                    {preview ? (
-                      <div className="space-y-3 rounded-xl border border-primary/30 bg-accent p-3.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-muted-foreground">Sending</span>
-                          <span className="text-base font-bold">
-                            {formatPaise(preview.amount)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-muted-foreground">To</span>
-                          <span className="font-semibold">
-                            @{preview.username} (#{preview.account_id})
-                          </span>
-                        </div>
-                        <Button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={handleConfirmTransfer}
-                          className="h-11 w-full rounded-xl bg-primary font-semibold text-primary-foreground"
-                        >
-                          {isBusy ? "Sending..." : "Confirm & Send"}
-                        </Button>
-                      </div>
-                    ) : (
                       <Button
                         type="submit"
                         disabled={isBusy}
@@ -431,7 +372,7 @@ export function TransferScreen({ onBack, onSuccess }: TransferScreenProps) {
                       >
                         {isBusy ? "Validating..." : "Preview Transfer"}
                       </Button>
-                    )}
+
                   </form>
                 </CardContent>
               </Card>
