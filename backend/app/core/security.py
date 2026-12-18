@@ -18,7 +18,7 @@ class Settings(BaseSettings):
         env_file=Path(__file__).resolve().parents[3] / ".env", extra="ignore"
     )
     jwt_secret: SecretStr = Field(min_length=32)
-    web_origin: str = "http://localhost:8000"
+    web_origin: str = "https://recipient-gizmo-ecology.ngrok-free.dev"
     simulator_deposit_limit: int = Field(default=1_000_000, ge=0)
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-flash"

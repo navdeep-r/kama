@@ -528,7 +528,7 @@ export function AuthScreen({ onBack, initialMode = "login" }: AuthScreenProps) {
               <Input
                 aria-label="API server URL" value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder="http://127.0.0.1:8000"
+                placeholder="https://recipient-gizmo-ecology.ngrok-free.dev"
                 className="h-11 flex-1 rounded-xl bg-background text-xs"
               />
               <Button
