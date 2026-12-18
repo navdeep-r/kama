@@ -42,7 +42,7 @@ In Layer 3 (Algorithm 12), `composite_fraud_risk` deducts up to **`−45.0` poin
 ---
 
 ### Algorithm 1 — FlowScope Pass-Through & Fan-In/Out (**22%**)
-* **Research Reference:** Xiangfeng Li, Shenghua Liu, Zifeng Li, Xiaotian Han, Chuan Shi, Bryan Hooi, He Huang, & Xueqi Cheng (2020). *"FlowScope: Spotting Money Laundering Based on Graphs"*. **AAAI Conference on Artificial Intelligence (AAAI-2020)**.
+* **Research Reference:** Xiangfeng Li, Shenghua Liu, Zifeng Li, Xiaotian Han, Chuan Shi, Bryan Hooi, He Huang, & Xueqi Cheng (2020). *"FlowScope: Spotting Money Laundering Based on Graphs"*. **AAAI-20** — [DOI: 10.1609/aaai.v34i04.5906](https://doi.org/10.1609/aaai.v34i04.5906) · [AAAI Proceedings](https://ojs.aaai.org/index.php/AAAI/article/view/5906).
 * **How It Is Used:** Models inflows and outflows across the applicant's accounts to detect mule accounts that receive funds and immediately sweep them out without retaining genuine working balances. Flagged pass-through inflows are excluded from Layer-2 income reconstruction.
 * **How It Is Valued:** Flags 24-hour inflow→outflow retention `>= 85%–95%` and measures overall outflow-to-inflow concentration and unique inflow/outflow counterparty counts (`score` in `[0.0, 1.0]`).
 
@@ -66,7 +66,7 @@ In Layer 3 (Algorithm 12), `composite_fraud_risk` deducts up to **`−45.0` poin
 * **How It Is Valued:** Computes $Z = 0.6745 \times (\text{max\_cash} - \text{median\_in}) / \text{MAD\_in}$ on cash deposits, adding `+0.10` per CDM spike (`>= ₹10,000`), `+0.06` per round/sub-₹50k structuring deposit, and `+0.25` when `Z > 3.5` (clamped to `1.0`).
 
 ### Algorithm 5 — Digital Footprint & Telemetry Anomaly (**13%**)
-* **Research Reference:** Tobias Berg, Valentin Burg, Ana Gombović, & Manju Puri (2020). *"On the Rise of FinTechs: Credit Scoring Using Digital Footprints"*. **The Review of Financial Studies** (Vol. 33, Issue 7, July 2020; NBER Working Paper).
+* **Research Reference:** Tobias Berg, Valentin Burg, Ana Gombović, & Manju Puri (2020). *"On the Rise of FinTechs: Credit Scoring Using Digital Footprints"*. **The Review of Financial Studies**, Vol. 33, Issue 7, pp. 2845–2897 — [DOI: 10.1093/rfs/hhz099](https://doi.org/10.1093/rfs/hhz099).
 * **How It Is Used:** Flags account takeover, mule-farm device sharing, and abnormal transaction timing.
 * **How It Is Valued:** Combines shared-device usage across persons (`+0.35`), untrusted devices (`+0.25` each), impossible geo-location jumps (`+0.08` each, max `0.30`), and late-night `00:00–05:00` transaction ratio `> 15%` (`+0.20`), clamped to `1.0`.
 
@@ -85,22 +85,22 @@ Layer 2 purifies inflows by removing `own_money` transfers, Layer-1 flagged frau
   * **Tier 3 (Capped at 35% of Tier 1):** Self-declared cash, capped at `0.35 × Tier 1`. Also computes source concentration **HHI**.
 
 ### Algorithm 7 — Empirical Bayes Hierarchical Shrinkage
-* **Research Reference:** Keming Yu & Rana A. Moyeed (2001). *"Bayesian Quantile Regression"* (*Journal of the Royal Statistical Society / Statistics & Probability Letters*) & hierarchical Empirical Bayes shrinkage.
+* **Research Reference:** Keming Yu & Rana A. Moyeed (2001). *"Bayesian Quantile Regression"*. **Statistics & Probability Letters**, Vol. 54, Issue 4, pp. 437–447 — [DOI: 10.1016/S0167-7152(01)00124-9](https://doi.org/10.1016/S0167-7152(01)00124-9) (combined with hierarchical Empirical Bayes shrinkage).
 * **How It Is Used:** Stabilizes income estimates for thin-file applicants with only 1–3 months of history by borrowing strength from cohort priors `(occupation_tag, income_pattern)`.
 * **How It Is Valued:** Blends observed mean with cohort prior using `w = n_months / (n_months + 3.0)`. When `n_months < 3`, supplies the quantile baseline; when `n_months < 4`, sets the conservative floor at `0.70 × posterior_mean`.
 
 ### Algorithm 8 — Conformalized Quantile Regression (CQR)
-* **Research Reference:** Yaniv Romano, Evan Patterson, & Emmanuel J. Candès (2019). *"Conformalized Quantile Regression"*. **Advances in Neural Information Processing Systems (NeurIPS 2019)**, Vol. 32.
+* **Research Reference:** Yaniv Romano, Evan Patterson, & Emmanuel J. Candès (2019). *"Conformalized Quantile Regression"*. **NeurIPS 2019**, Vol. 32 — [arXiv:1905.03222](https://arxiv.org/abs/1905.03222).
 * **How It Is Used:** Produces distribution-free `[cqr_low, cqr_high]` income intervals that automatically widen for seasonal workers and tighten for steady salaried earners.
 * **How It Is Valued:** Computes `[Q20, Q50, Q80]` with conformal margin `q = 0.15 × max(Q80 − Q20, 0.12 × Q50)`. Derives **Income Stability Index (`ISI`)** = `clamp(1 − CV, 0, 1)`, worth up to **`+18.0 pts`** in Layer 3.
 
 ### Algorithm 9 — Non-Exchangeable Adaptive Conformal Inference
-* **Research Reference:** Rina Foygel Barber, Emmanuel J. Candès, Aaditya Ramdas, & Ryan J. Tibshirani (2023). *"Conformal Prediction Beyond Exchangeability"*. **The Annals of Statistics** (2023).
+* **Research Reference:** Rina Foygel Barber, Emmanuel J. Candès, Aaditya Ramdas, & Ryan J. Tibshirani (2023). *"Conformal Prediction Beyond Exchangeability"*. **The Annals of Statistics**, Vol. 51, No. 2, pp. 816–845 — [arXiv:2202.13415](https://arxiv.org/abs/2202.13415) · [DOI: 10.1214/23-AOS2275](https://doi.org/10.1214/23-AOS2275).
 * **How It Is Used:** Accounts for time-series drift and recent income shocks by weighting recent months higher than older months.
 * **How It Is Valued:** Uses exponential decay `λ = 0.85` (`0.85^(n − 1 − i)`) to compute `adaptive_Q20`. For `>= 4` observed months, **Lean-Month Floor** = `min(cqr_low, adaptive_Q20)`.
 
 ### Algorithm 10 — Household Consumption Regularity
-* **Research Reference:** Jung Youn Lee, Joonhyuk Yang, & Eric T. Anderson (2025). *"Using Grocery Data for Credit Decisions"*. **Management Science** (Vol. 71, No. 4, pp. 2753–2777).
+* **Research Reference:** Jung Youn Lee, Joonhyuk Yang, & Eric T. Anderson (2025). *"Using Grocery Data for Credit Decisions"*. **Management Science**, Vol. 71, No. 4, pp. 2753–2777 — [DOI: 10.1287/mnsc.2022.02364](https://doi.org/10.1287/mnsc.2022.02364).
 * **How It Is Used:** Captures household cash-flow resilience through essential spending consistency across MCCs (`5411` groceries, `4900` utilities, `5912` pharmacy, `5541` fuel, `4814` telecom, `9311` tax).
 * **How It Is Valued:** `regularity_score = clamp(1 − CV_essential, 0, 1)`, worth up to **`+10.0 pts`** in Layer 3.
 
