@@ -224,6 +224,7 @@ export interface AssistantMessage {
   // Client-only optimistic state
   localStatus?: "sending" | "failed";
   localError?: string;
+  localActionContext?: ActionContext;
 }
 
 export interface AssistantChatResponse {

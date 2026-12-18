@@ -80,7 +80,7 @@ def _whole_rounded_match(candidate_paise: int, expected_paise: int) -> bool:
     return candidate_paise == rounded
 
 
-def validate_gemini_reply(
+def validate_provider_reply(
     reply: ProviderStructuredReply,
     ctx: ToolExecutionContext,
     *,
@@ -531,6 +531,35 @@ def build_deterministic_output(
         if len(items) >= 2:
             follow_ups.append(_chip("second_tx", "Explain the 2nd one", "Show the second one", "drilldown"))
 
+    elif (
+        task == "income_summary"
+        and (income := ctx.results_by_tool.get("get_income")) is not None
+        and not income["latest"].get("has_earnings_evidence")
+    ):
+        month = income["latest"]["month"]
+        content = f"I couldn't determine your earnings for {month} from the available records."
+        bank = income.get("ledger_cashflow")
+        if bank:
+            content += " Your Kama ledger has activity for this period. Here's the recorded cash flow."
+            blocks = [
+                SummaryMetricsBlock(
+                    title="Kama ledger cash flow · " + month,
+                    metrics=[
+                        MetricItem(label=label, value=format_paise_inr(bank[key]), raw_paise=bank[key])
+                        for label, key in (
+                            ("Money in", "money_in_paise"),
+                            ("Deposits", "deposits_paise"),
+                            ("Money out", "money_out_paise"),
+                        )
+                    ],
+                )
+            ]
+        spoken = content
+        follow_ups = [
+            _chip("cashflow", "Show cash flow", f"Show my cash flow for {month}"),
+            _chip("inc_review", "Check review items", f"Show items under review for {month}", "drilldown"),
+        ]
+
     elif task == "income_summary" and "get_income" in ctx.results_by_tool:
         inc = ctx.results_by_tool["get_income"]
         latest = inc["latest"]
@@ -556,9 +585,11 @@ def build_deterministic_output(
         else:
             content = (
                 f"{occ_prefix}For {latest['month']} (Asia/Kolkata): Gross earnings are {gross_str}, supported earnings are {supp_str}, "
-                f"recorded business costs are {cost_str}, and estimated net earnings are {net_str}. "
+                f"recorded business costs are {cost_str}, and estimated earnings after those costs are {net_str}. "
                 f"Non-earning movement ({format_paise_inr(latest['other_movement_total_paise'])}) and items under review ({format_paise_inr(latest['review_total_paise'])}) are excluded."
             )
+            if latest["missing_cost_coverage"]:
+                content += " Business expense records are missing, so the estimate may overstate net earnings."
             spoken = (
                 f"In {latest['month']}, gross earnings were {format_spoken_inr(latest['gross_earnings_paise'])}, "
                 f"and estimated net earnings were {format_spoken_inr(latest['estimated_net_earnings_paise'])}."
@@ -607,12 +638,12 @@ def build_deterministic_output(
                         TrendPoint(
                             label=m["month"],
                             period_key=m["month"],
-                            primary_paise=m["estimated_net_earnings_paise"],
-                            secondary_paise=m["gross_earnings_paise"],
-                            formatted_primary=format_paise_inr(m["estimated_net_earnings_paise"]),
-                            formatted_secondary=format_paise_inr(m["gross_earnings_paise"]),
+                            primary_paise=m["estimated_net_earnings_paise"] if m.get("has_earnings_evidence") else None,
+                            secondary_paise=m["gross_earnings_paise"] if m.get("has_earnings_evidence") else None,
+                            formatted_primary=format_paise_inr(m["estimated_net_earnings_paise"]) if m.get("has_earnings_evidence") else "Insufficient earnings records",
+                            formatted_secondary=format_paise_inr(m["gross_earnings_paise"]) if m.get("has_earnings_evidence") else None,
                             is_partial=m["is_partial"],
-                            is_missing=not m["has_records"],
+                            is_missing=not m.get("has_earnings_evidence"),
                         )
                         for m in inc["months"]
                     ],
@@ -687,15 +718,22 @@ def build_deterministic_output(
 
     elif task == "period_compare" and "compare_periods" in ctx.results_by_tool:
         cp = ctx.results_by_tool["compare_periods"]
-        cur_str = format_paise_inr(cp["current_paise"])
+        current_available = not cp["current_is_missing"]
+        prior_available = not cp["prior_is_missing"]
+        has_comparison = current_available and prior_available
+        cur_str = format_paise_inr(cp["current_paise"]) if current_available else "No records"
         pri_str = "No records" if cp["prior_is_missing"] else format_paise_inr(cp["prior_paise"])
-        delta_str = format_paise_inr(cp["delta_paise"])
-        pct_part = f" ({cp['change_percent']})" if cp["change_percent"] else (" (absolute change shown because baseline is ₹0)" if cp["prior_paise"] == 0 else "")
+        change = (
+            f"{'+' if cp['delta_paise'] > 0 else ''}{format_paise_inr(cp['delta_paise'])}"
+            if has_comparison else "Unavailable"
+        )
+        if has_comparison and cp["change_percent"]:
+            change += f" ({cp['change_percent']})"
         content = (
             f"Comparing {cp['primary_label']}: {cp['current_label']} is {cur_str} vs {cp['prior_label']} at {pri_str}. "
-            f"Net change is {'+' if cp['delta_paise'] > 0 else ''}{delta_str}{pct_part}."
         )
-        spoken = f"{cp['primary_label']} was {format_spoken_inr(cp['current_paise'])} compared to {format_spoken_inr(cp['prior_paise'])}."
+        content += f"Net change is {change}." if has_comparison else "A change requires records for both periods."
+        spoken = content
         blocks = [
             TrendChartBlock(
                 title=f"{cp['primary_label']} comparison",
@@ -707,19 +745,19 @@ def build_deterministic_output(
                         label=cp["prior_label"],
                         period_key=cp["prior_month"],
                         primary_paise=None if cp["prior_is_missing"] else cp["prior_paise"],
-                        secondary_paise=cp["prior_secondary_paise"],
+                        secondary_paise=cp["prior_secondary_paise"] if prior_available else None,
                         formatted_primary=pri_str,
-                        formatted_secondary=format_paise_inr(cp["prior_secondary_paise"]) if cp["prior_secondary_paise"] is not None else None,
+                        formatted_secondary=format_paise_inr(cp["prior_secondary_paise"]) if prior_available and cp["prior_secondary_paise"] is not None else None,
                         is_missing=cp["prior_is_missing"],
                     ),
                     TrendPoint(
                         label=cp["current_label"],
                         period_key=cp["current_month"],
-                        primary_paise=cp["current_paise"],
-                        secondary_paise=cp["current_secondary_paise"],
+                        primary_paise=cp["current_paise"] if current_available else None,
+                        secondary_paise=cp["current_secondary_paise"] if current_available else None,
                         formatted_primary=cur_str,
-                        formatted_secondary=format_paise_inr(cp["current_secondary_paise"]) if cp["current_secondary_paise"] is not None else None,
-                        change_paise=cp["delta_paise"],
+                        formatted_secondary=format_paise_inr(cp["current_secondary_paise"]) if current_available and cp["current_secondary_paise"] is not None else None,
+                        change_paise=cp["delta_paise"] if has_comparison else None,
                         change_percent=cp["change_percent"],
                         is_partial=cp["current_is_partial"],
                         is_missing=cp["current_is_missing"],
@@ -732,7 +770,7 @@ def build_deterministic_output(
                 rows=[
                     TableRow(cells=[cp["prior_label"], pri_str, "Baseline"]),
                     TableRow(
-                        cells=[cp["current_label"], cur_str, f"{'+' if cp['delta_paise'] > 0 else ''}{delta_str}{pct_part}"],
+                        cells=[cp["current_label"], cur_str, change],
                         highlight=True,
                     ),
                 ],

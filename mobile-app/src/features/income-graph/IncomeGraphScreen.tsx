@@ -126,6 +126,13 @@ export function IncomeGraphScreen({ onBack, onDataChanged }: IncomeGraphScreenPr
               </TabsList>
 
               <TabsContent value="earnings" className="space-y-3">
+                {s.gross_earnings_ids.length === 0 ? (
+                  <Card>
+                    <CardContent className="p-4 text-sm text-muted-foreground">
+                      The available records do not establish earned income for this month. Other movements and items to review are listed in their tabs.
+                    </CardContent>
+                  </Card>
+                ) : (
                 <Card className="bg-linear-to-br from-navy to-teal py-1 text-white">
                   <CardContent className="grid grid-cols-2 gap-3 p-4">
                     <div>
@@ -148,6 +155,7 @@ export function IncomeGraphScreen({ onBack, onDataChanged }: IncomeGraphScreenPr
                     </div>
                   </CardContent>
                 </Card>
+                )}
 
                 {graph.earnings_view.sources.length > 0 && (
                   <div className="space-y-2">

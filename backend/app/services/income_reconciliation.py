@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Account, Entry, Transfer
@@ -20,6 +20,7 @@ from app.models.income import (
     IncomeTransaction,
     TransactionObservation,
 )
+from app.models.v3_foundations import Merchant
 from app.views.income import IncomeImportRequest, IncomeImportResult, ObservationInput
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -686,28 +687,109 @@ async def sync_simulator_entries(db: AsyncSession, owner: str) -> int:
         {"lock_key": f"income:{owner}"},
     )
 
+    ledger_purpose = case(
+        (Entry.source_tag == "own_money", "own_account_transfer"),
+        (and_(Entry.loan_id.is_not(None), Entry.amount > 0, Entry.channel == "INTERNAL"), "loan_received"),
+        (
+            and_(
+                Entry.amount > 0,
+                Entry.loan_id.is_(None),
+                Entry.reversal_of.is_(None),
+                Entry.channel == "PLATFORM_PAYOUT",
+            ),
+            "gig_payout",
+        ),
+        (
+            and_(
+                Entry.amount > 0,
+                Entry.loan_id.is_(None),
+                Entry.reversal_of.is_(None),
+                or_(Entry.channel == "MERCHANT_SETTLEMENT", and_(Entry.channel == "UPI", Merchant.id.is_not(None))),
+            ),
+            "sales",
+        ),
+    )
     rows = (
         await db.execute(
-            select(Entry, Account, Transfer)
+            select(Entry, Account, Transfer, TransactionObservation, IncomeTransaction, ledger_purpose)
             .join(Account, Entry.account_id == Account.id)
             .outerjoin(Transfer, Transfer.id == Entry.transfer_id)
-            .where(Account.owner == owner, Account.currency == "INR")
+            .outerjoin(
+                Merchant,
+                and_(Merchant.id == Entry.merchant_id, Merchant.settlement_account_id == Entry.account_id),
+            )
+            .outerjoin(
+                TransactionObservation,
+                and_(
+                    TransactionObservation.simulator_entry_id == Entry.id,
+                    TransactionObservation.owner == owner,
+                    TransactionObservation.source_type == "bank_simulator",
+                ),
+            )
+            .outerjoin(
+                IncomeTransaction,
+                and_(
+                    IncomeTransaction.id == TransactionObservation.canonical_transaction_id,
+                    IncomeTransaction.owner == owner,
+                ),
+            )
+            .where(
+                Account.owner == owner,
+                Account.currency == "INR",
+                Entry.status == "success",
+                Entry.amount != 0,
+                or_(
+                    TransactionObservation.id.is_(None),
+                    and_(
+                        ledger_purpose.is_not(None),
+                        TransactionObservation.hint_purpose.is_(None),
+                        IncomeTransaction.primary_source == "bank_simulator",
+                        IncomeTransaction.is_user_corrected.is_(False),
+                        IncomeTransaction.purpose.in_(("cash_deposit", "unknown_credit", "household_spend", "unknown_debit")),
+                        or_(
+                            IncomeTransaction.review_status == "none",
+                            IncomeTransaction.review_reason.in_(("unknown_credit", "unknown_debit")),
+                        ),
+                        IncomeTransaction.duplicate_group_id.is_(None),
+                    ),
+                ),
+            )
             .order_by(Entry.created_at.asc(), Entry.id.asc())
         )
     ).all()
 
     synced = 0
-    for entry, account, transfer in rows:
-        source_record_id = f"sim_entry:{entry.id}"
-        already = await db.scalar(
-            select(TransactionObservation.id).where(
-                TransactionObservation.owner == owner,
-                TransactionObservation.source_type == "bank_simulator",
-                TransactionObservation.source_record_id == source_record_id,
-            )
-        )
-        if already is not None:
+    for entry, account, transfer, existing, canonical, purpose in rows:
+        label = None
+        if purpose == "gig_payout":
+            label = "Platform payouts"
+        elif purpose == "sales":
+            label = "Merchant settlements" if entry.channel == "MERCHANT_SETTLEMENT" else "Customer UPI payments"
+
+        if existing is not None:
+            assert canonical is not None and purpose is not None
+            # Lock and recheck in case a user saved a correction while this refresh started.
+            canonical = await db.get(IncomeTransaction, canonical.id, populate_existing=True, with_for_update=True)
+            if (
+                canonical is None or canonical.is_user_corrected
+                or canonical.purpose not in ("cash_deposit", "unknown_credit", "household_spend", "unknown_debit")
+                or canonical.duplicate_group_id is not None
+                or (
+                    canonical.review_status != "none"
+                    and canonical.review_reason not in ("unknown_credit", "unknown_debit")
+                )
+            ):
+                continue
+            existing.hint_purpose = purpose
+            existing.hint_label = label
+            canonical.purpose = purpose
+            canonical.rule_purpose = purpose
+            canonical.earning_source_label = label
+            canonical.review_status = "none"
+            canonical.review_reason = None
             continue
+
+        source_record_id = f"sim_entry:{entry.id}"
 
         counterparty_hint: str | None = entry.description
         if transfer is not None and not counterparty_hint:
@@ -738,10 +820,10 @@ async def sync_simulator_entries(db: AsyncSession, owner: str) -> int:
             institution="Kama Bank Simulator",
             account_hint=f"KAMA-{str(account.account_number)[-4:].upper()}",
             counterparty_hint=_clean_opt(counterparty_hint),
-            payment_method="TRANSFER" if transfer else entry.category.upper(),
+            payment_method="TRANSFER" if transfer else entry.channel,
             source_classification=entry.category.upper(),
-            hint_purpose=None,
-            hint_label=None,
+            hint_purpose=purpose,
+            hint_label=label,
             simulator_entry_id=entry.id,
             simulator_transfer_id=transfer.id if transfer else None,
             account_id=account.id,

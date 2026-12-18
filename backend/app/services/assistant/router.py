@@ -38,7 +38,7 @@ class TurnPlan:
     task: str
     period: ResolvedPeriod
     tool_calls: list[PlannedToolCall] = field(default_factory=list)
-    use_gemini_tool_loop: bool = True
+    use_provider_tool_loop: bool = True
     loan_offer_only: bool = False
     loan_params: dict[str, Any] | None = None
     clarification_prompt: str | None = None
@@ -189,14 +189,14 @@ def plan_turn(
                         },
                     )
                 ],
-                use_gemini_tool_loop=False,
+                use_provider_tool_loop=False,
                 loan_params=assumptions,
                 consume_offer=True,
             )
         return TurnPlan(
             task="clarify",
             period=period,
-            use_gemini_tool_loop=False,
+            use_provider_tool_loop=False,
             clarification_prompt=(
                 "There is no open proposal to confirm right now. Ask a specific question—for example, "
                 "'Where did my money go this month?' or 'Model a ₹1 crore loan at 9% for 20 years'."
@@ -224,7 +224,7 @@ def plan_turn(
                     },
                 )
             ],
-            use_gemini_tool_loop=False,
+            use_provider_tool_loop=False,
             loan_params=assumptions,
             consume_offer=True,
         )
@@ -234,7 +234,7 @@ def plan_turn(
         return TurnPlan(
             task="general",
             period=period,
-            use_gemini_tool_loop=False,
+            use_provider_tool_loop=False,
             custom_general_answer=(
                 "EMI stands for Equated Monthly Instalment—the fixed monthly amount paid toward repaying a loan's "
                 "principal plus interest over the chosen tenure. Earlier payments go mostly toward interest, and later "
@@ -250,7 +250,7 @@ def plan_turn(
                 task="spending_summary",
                 period=period,
                 tool_calls=[PlannedToolCall("get_spending", {"month": period.month_str})],
-                use_gemini_tool_loop=False,
+                use_provider_tool_loop=False,
                 second_category_empty=first_lbl,
             )
         second_cat = state.displayed_categories[1]["key"]
@@ -270,7 +270,7 @@ def plan_turn(
                     },
                 )
             ],
-            use_gemini_tool_loop=False,
+            use_provider_tool_loop=False,
         )
 
     if any(p in lowered for p in ("second one", "2nd one", "second transaction", "second payment")) and state.displayed_sources:
@@ -285,7 +285,7 @@ def plan_turn(
                         {"transaction_id": src.target_id, "kind": src.kind, "month": period.month_str},
                     )
                 ],
-                use_gemini_tool_loop=False,
+                use_provider_tool_loop=False,
             )
 
     # 4. Seven-day standalone clarification vs defined-target goal gap
@@ -304,12 +304,12 @@ def plan_turn(
                         {"target_paise": defined_target, "horizon_days": 7, "target_kind": "earnings"},
                     )
                 ],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
             )
         return TurnPlan(
             task="loan_planning",
             period=period,
-            use_gemini_tool_loop=False,
+            use_provider_tool_loop=False,
             weekly_clarify_mode=True,
             loan_params=state.loan_params or {
                 "principal_paise": 1_000_000_000,
@@ -361,7 +361,7 @@ def plan_turn(
                         },
                     )
                 ],
-                use_gemini_tool_loop=False,
+                use_provider_tool_loop=False,
                 actual_emis_mode=True,
                 loan_params=base,
             )
@@ -387,7 +387,7 @@ def plan_turn(
                         },
                     )
                 ],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
                 compare_tenures_mode=True,
                 loan_params=base,
             )
@@ -412,7 +412,7 @@ def plan_turn(
                         },
                     )
                 ],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
                 loan_params=updated,
             )
 
@@ -434,7 +434,7 @@ def plan_turn(
             return TurnPlan(
                 task="loan_planning",
                 period=period,
-                use_gemini_tool_loop=False,
+                use_provider_tool_loop=False,
                 loan_offer_only=True,
                 loan_params=params,
             )
@@ -459,7 +459,7 @@ def plan_turn(
                         },
                     )
                 ],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
                 loan_params=params,
             )
 
@@ -471,7 +471,7 @@ def plan_turn(
                 task="cashflow_summary",
                 period=period,
                 tool_calls=[PlannedToolCall("get_cashflow", {"month": period.month_str, "months_count": 3})],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
                 force_chart=True,
             )
         if prev_task == "income_summary":
@@ -479,14 +479,14 @@ def plan_turn(
                 task="income_summary",
                 period=period,
                 tool_calls=[PlannedToolCall("get_income", {"month": period.month_str, "months_count": 3})],
-                use_gemini_tool_loop=True,
+                use_provider_tool_loop=True,
                 force_chart=True,
             )
         return TurnPlan(
             task="spending_summary",
             period=period,
             tool_calls=[PlannedToolCall("get_spending", {"month": period.month_str})],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
             force_chart=True,
         )
 
@@ -511,7 +511,7 @@ def plan_turn(
                     },
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     # 8. Balance & Commitments
@@ -520,7 +520,7 @@ def plan_turn(
             task="balance",
             period=period,
             tool_calls=[PlannedToolCall("get_balance", {})],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     if any(k in lowered for k in ("mandate", "autopay", "standing instruction", "bills paid", "pending request", "commitment")):
@@ -528,7 +528,7 @@ def plan_turn(
             task="commitments",
             period=period,
             tool_calls=[PlannedToolCall("get_commitments", {"month": period.month_str})],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     # 9. Review / Why / Specific transaction ID
@@ -544,7 +544,7 @@ def plan_turn(
                     {"transaction_id": tid, "month": period.month_str},
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
             forged_target_id=tid,
         )
 
@@ -562,7 +562,7 @@ def plan_turn(
                     {"month": period.month_str, "sort": "largest", "limit": min(25, max(1, lim))},
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     if any(k in lowered for k in ("latest", "recent", "last 5", "last five", "newest", "payments", "transactions")):
@@ -578,7 +578,7 @@ def plan_turn(
                     {"month": period.month_str, "sort": "recent", "limit": min(25, max(1, lim))},
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     # 11. Income & Fuel / Cost queries
@@ -599,7 +599,7 @@ def plan_turn(
                     {"month": period.month_str, "months_count": months_cnt, "cost_filter": cost_filter},
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     # 12. Cashflow vs Spending
@@ -614,7 +614,7 @@ def plan_turn(
                     {"month": period.month_str, "months_count": months_cnt},
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     if any(k in lowered for k in ("where did my money go", "where did most of my money go", "spending", "spent", "kharcha", "expenses", "most of my money")):
@@ -632,7 +632,7 @@ def plan_turn(
                     },
                 )
             ],
-            use_gemini_tool_loop=True,
+            use_provider_tool_loop=True,
         )
 
     # 13. Carry over previous task on follow-ups ("What about last month?")
@@ -650,13 +650,13 @@ def plan_turn(
             tc = PlannedToolCall("explain_transaction", {"month": period.month_str})
         else:
             tc = PlannedToolCall("get_spending", {"month": period.month_str})
-        return TurnPlan(task=prev_task, period=period, tool_calls=[tc], use_gemini_tool_loop=True)
+        return TurnPlan(task=prev_task, period=period, tool_calls=[tc], use_provider_tool_loop=True)
 
     # 14. Unclassified free-form question: let Gemini function-calling decide tools, or fall back to clarify
     return TurnPlan(
         task="clarify",
         period=period,
-        use_gemini_tool_loop=True,
+        use_provider_tool_loop=True,
         clarification_prompt=(
             f"What would you like to check for {period.label}—your balance, spending breakdown, cash flow, "
             "latest or largest payments, earned income, or a loan EMI estimate?"

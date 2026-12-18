@@ -3,6 +3,7 @@ import {
   correctIncomeTransaction,
   fetchIncomeGraph,
   fetchIncomeTransactionDetail,
+  syncSimulatorIncome,
 } from "./api";
 import type {
   CorrectionPayload,
@@ -51,23 +52,28 @@ export function useIncomeGraph(initialMonth?: string) {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [isSavingCorrection, setIsSavingCorrection] = useState(false);
 
-  const loadGraph = useCallback(async (targetMonth: string) => {
+  const loadGraph = useCallback(async (targetMonth: string, signal?: AbortSignal) => {
     setIsLoading(true);
     setError(null);
     try {
+      await syncSimulatorIncome(signal);
+      if (signal?.aborted) return;
       const data = await fetchIncomeGraph(targetMonth);
-      setGraph(data);
+      if (!signal?.aborted) setGraph(data);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(
         err instanceof Error ? err.message : "Failed to load Income Graph."
       );
     } finally {
-      setIsLoading(false);
+      if (!signal?.aborted) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadGraph(month);
+    const controller = new AbortController();
+    void loadGraph(month, controller.signal);
+    return () => controller.abort();
   }, [month, loadGraph]);
 
   const selectTransaction = useCallback(async (transactionId: number) => {

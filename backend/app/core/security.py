@@ -20,9 +20,9 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr = Field(min_length=32)
     web_origin: str = "https://recipient-gizmo-ecology.ngrok-free.dev"
     simulator_deposit_limit: int = Field(default=1_000_000, ge=0)
-    gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_timeout_seconds: float = Field(default=12.0, gt=0.0, le=60.0)
+    nvidia_api_key: SecretStr | None = None
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_timeout_seconds: float = Field(default=25.0, gt=0.0, le=40.0)
     simulator_admin_key: str = "kama-sim-admin-key"
     identifier_hash_salt: str = "kama-sandbox-salt"
 

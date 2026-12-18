@@ -205,8 +205,11 @@ revisions `8b41f7e2d901`, `a3c9e1d4b208`, and `5ead76470167`).
 - **Income Graph**: Models, views, and routes live in `app/models/income.py`,
   `app/views/income.py`, and `app/controllers/income.py`, backed by reconciliation,
   `Asia/Kolkata` monthly calculations, and circular-flow detection. Client imports
-  are restricted to `bank_sms` and `gpay_notification`; `bank_simulator` is reserved
-  for explicit server-side ledger sync.
+  are restricted to `bank_sms` and `gpay_notification`. Opening the Income
+  Graph or asking an income question refreshes the signed-in user's
+  `bank_simulator` evidence from the Kama ledger. Tagged payouts and
+  settlements contribute to earnings, while ordinary deposits remain cash
+  movement. Ask Kama reports when the available records cannot establish earnings.
 - **Ask Kama & FinMemory**: Models, views, and routes live in `app/models/assistant.py`,
   `app/views/assistant.py`, and `app/controllers/assistant.py`, backed by modular
   services under `app/services/assistant/` (`orchestrator.py`, `router.py`,
@@ -215,8 +218,13 @@ revisions `8b41f7e2d901`, `a3c9e1d4b208`, and `5ead76470167`).
 
 ### Assistant environment variables
 
-- `GEMINI_API_KEY` *(optional, server-only)*: Enables Gemini tool-calling & phrasing (`gemini-2.5-flash` by default). When unset or if validation/timeout fails, Ask Kama executes authorized tools and renders a deterministic grounded response.
-- `GEMINI_MODEL` *(optional)*: Overrides the Gemini model name (default `gemini-2.5-flash`).
+- Set `NVIDIA_API_KEY` in the server environment or the ignored root `.env` to enable Ask Kama's NVIDIA NIM integration. Restart the backend after changing it.
+- `NVIDIA_MODEL` defaults to `nvidia/nemotron-3-ultra-550b-a55b`.
+- `NVIDIA_TIMEOUT_SECONDS` sets the total model loop deadline and defaults to 25 seconds.
+
+NVIDIA calls originate from FastAPI. When the key is unset, Ask Kama uses
+the available local tools. With NVIDIA configured, provider errors surface on the failed
+chat turn. Credit and rate limits return HTTP 429, while timeouts return HTTP 504.
 
 ### Demo & test commands
 

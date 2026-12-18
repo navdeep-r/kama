@@ -10,6 +10,7 @@ ACCOUNT_NUM_RE = re.compile(r"\b(?:acct?|account|a/c)\s*(?:no\.?|#|:)?\s*\d{6,18
 OTP_PIN_RE = re.compile(r"\b(?:otp|pin|password|passcode|cvv|mpin)\s*(?:is|:|=)?\s*\d{4,8}\b", re.I)
 CARD_LONG_DIGITS_RE = re.compile(r"\b(?:\d[ -]*?){12,19}\b")
 LONG_REF_RE = re.compile(r"\b(?:utr|rrn|ref(?:erence)?|txn)\s*[:#-]?\s*([A-Z0-9]{8,24})\b", re.I)
+NVIDIA_KEY_RE = re.compile(r"\bnvapi-[A-Za-z0-9_-]+\b")
 
 
 def format_indian_integer(value: int) -> str:
@@ -81,6 +82,7 @@ def format_percent(bps_or_pct: Decimal | float | int, *, places: int = 1) -> str
 def redact_sensitive_text(text: str) -> str:
     """Redact credentials, account numbers, OTPs, card numbers, and long refs before logging or LLM calls."""
     cleaned = HTML_TAG_RE.sub(" ", text or "")
+    cleaned = NVIDIA_KEY_RE.sub("[redacted-api-key]", cleaned)
     cleaned = OTP_PIN_RE.sub("[redacted-code]", cleaned)
     cleaned = ACCOUNT_NUM_RE.sub("[redacted-account]", cleaned)
     cleaned = CARD_LONG_DIGITS_RE.sub(

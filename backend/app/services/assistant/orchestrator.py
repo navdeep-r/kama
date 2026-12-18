@@ -22,9 +22,8 @@ from app.models.assistant import (
     AssistantTurnReservation,
 )
 from app.models.sessions import LoginSession
-from app.services import assistant_provider
 from app.services.assistant.periods import ResolvedPeriod
-from app.services.assistant.provider import run_gemini_tool_loop
+from app.services.assistant.provider import run_nvidia_tool_loop
 from app.services.assistant.router import TurnPlan, plan_turn
 from app.services.assistant.tools import (
     ToolExecutionContext,
@@ -32,11 +31,9 @@ from app.services.assistant.tools import (
     execute_tool,
 )
 from app.services.assistant.validation import (
-    ProviderStructuredReply,
     build_deterministic_output,
-    validate_gemini_reply,
 )
-from app.services.assistant_context import GroundedContext, detect_memory_candidate
+from app.services.assistant_context import detect_memory_candidate
 from app.views.assistant import (
     AssistantBlock,
     AssistantChatRequest,
@@ -54,6 +51,16 @@ from app.views.assistant import (
 
 logger = logging.getLogger("kama.assistant.trace")
 RESERVATION_TTL = timedelta(seconds=45)
+
+
+class AssistantProviderError(HTTPException):
+    def __init__(self, reason: str | None):
+        if reason in {"provider_http_402", "provider_http_429"}:
+            super().__init__(status_code=429, detail="Sorry, the credit limit has been reached for today.")
+        elif reason == "provider_timeout":
+            super().__init__(status_code=504, detail="Sorry, Ask Kama took too long to reply. Please try again.")
+        else:
+            super().__init__(status_code=502, detail="Sorry, Ask Kama couldn't complete that reply. Please try again.")
 
 
 def message_to_item(msg: AssistantMessage) -> AssistantMessageItem:
@@ -232,9 +239,7 @@ async def handle_chat_turn(
             for m in reversed(recent_rows)
         ]
 
-    # ── PHASE 2: Routing, Tool Execution, Gemini Loop & Validation (NO open DB tx across HTTP!) ──
-    fallback_reason: str | None = None
-    used_fallback = False
+    # ── PHASE 2: Routing, Tool Execution, NVIDIA Loop & Validation (NO open DB tx across HTTP!) ──
     plan = plan_turn(body.message, state, action_context=body.action_context)
     memory_suggestion, ephemeral_prefs = detect_memory_candidate(body.message, prefs)
     effective_prefs = prefs
@@ -261,7 +266,10 @@ async def handle_chat_turn(
         snap_res = snap.get("result")
         snap_links = snap.get("source_links") or []
         snap_as_of_raw = snap.get("as_of")
-        if snap_tool in _SNAP_TOOL_TO_TASK and isinstance(snap_res, dict) and snap_as_of_raw:
+        if (
+            snap_tool in _SNAP_TOOL_TO_TASK and isinstance(snap_res, dict) and snap_as_of_raw
+            and (snap_tool != "get_income" or (snap_res.get("latest") or {}).get("has_earnings_evidence"))
+        ):
             try:
                 snap_dt = datetime.fromisoformat(snap_as_of_raw)
                 async with Session() as stale_db:
@@ -283,7 +291,7 @@ async def handle_chat_turn(
                     # Reuse cached snapshot for pure display change without hitting DB tools!
                     plan.task = _SNAP_TOOL_TO_TASK[snap_tool]
                     plan.tool_calls = []
-                    plan.use_gemini_tool_loop = False
+                    plan.use_provider_tool_loop = False
                     ctx.results_by_tool[snap_tool] = snap_res
                     for raw_l in snap_links:
                         ctx.add_source(SourceLink.model_validate(raw_l))
@@ -304,106 +312,27 @@ async def handle_chat_turn(
             except Exception:
                 pass
 
-    # Check if legacy `assistant_provider.call_gemini_provider` was monkeypatched in tests
-    legacy_provider_hook = getattr(assistant_provider, "call_gemini_provider", None)
-    legacy_mocked = (
-        legacy_provider_hook is not None
-        and getattr(legacy_provider_hook, "__module__", "") != "app.services.assistant_provider"
-    )
-    tool_gen_hook = getattr(assistant_provider, "call_gemini_generate_content", None)
-
-    gemini_answer: str | None = None
-    used_provider_text = False
-
+    provider_answer: str | None = None
     try:
-        # Execute planned deterministic tools first when appropriate OR run Gemini tool loop
-        async def _execute_planned_tools() -> None:
-            if not plan.tool_calls:
-                return
-            async with Session() as tdb:
-                for tc in plan.tool_calls:
-                    await execute_tool(tdb, ctx, tc.name, tc.args, default_period=plan.period)
-                await tdb.rollback()
-
-        if plan.use_gemini_tool_loop and legacy_mocked:
-            await _execute_planned_tools()
-            det_pre = build_deterministic_output(
-                task=plan.task,
-                ctx=ctx,
-                period=plan.period,
-                prev_state=state,
-                prefs=effective_prefs,
-                loan_offer_only=plan.loan_offer_only,
-                loan_params=plan.loan_params,
-                clarification_prompt=plan.clarification_prompt,
-                force_chart=plan.force_chart,
-                compare_tenures_mode=plan.compare_tenures_mode,
-                actual_emis_mode=plan.actual_emis_mode,
-                weekly_clarify_mode=plan.weekly_clarify_mode,
-                missing_cost_filter=plan.missing_cost_filter,
-                second_category_empty=plan.second_category_empty,
-                forged_target_id=plan.forged_target_id,
-                custom_general_answer=plan.custom_general_answer,
-            )
-            legacy_ctx = GroundedContext(
-                resolved=None,  # type: ignore[arg-type]
-                period_start=plan.period.start_utc,
-                period_end=plan.period.end_inclusive_utc,
-                coverage_note="",
-                facts={},
-                source_links=list(ctx.source_links.values()),
-                allowed_amounts_paise=ctx.allowed_amounts_paise,
-                deterministic_answer=det_pre["content"],
-                clarification_needed=det_pre["clarification_needed"],
-            )
-            try:
-                raw_legacy = await legacy_provider_hook(
-                    message=body.message, recent_turns=recent_turns, context=legacy_ctx
-                )
-                if raw_legacy:
-                    parsed_legacy = ProviderStructuredReply.model_validate(raw_legacy)
-                    ok, reason = validate_gemini_reply(
-                        parsed_legacy, ctx, allow_general_no_tools=(plan.task == "general")
-                    )
-                    if ok:
-                        gemini_answer = parsed_legacy.answer.strip()
-                        if parsed_legacy.cited_fact_ids:
-                            cited = set(parsed_legacy.cited_fact_ids)
-                            ctx.ordered_source_ids = [
-                                sid for sid in ctx.ordered_source_ids if sid in cited
-                            ] or ctx.ordered_source_ids
-                        used_provider_text = True
-                    else:
-                        fallback_reason = reason
-                        used_fallback = True
-                else:
-                    fallback_reason = "legacy_provider_empty"
-                    used_fallback = True
-            except Exception as exc:
-                fallback_reason = f"legacy_provider_error:{type(exc).__name__}"
-                used_fallback = True
-
-        elif plan.use_gemini_tool_loop and tool_gen_hook is not None:
-            gemini_answer, fallback_reason = await run_gemini_tool_loop(
+        if plan.use_provider_tool_loop:
+            provider_answer, provider_reason = await run_nvidia_tool_loop(
                 message=body.message,
                 recent_turns=recent_turns,
                 prefs=effective_prefs,
                 state=state,
-                period=plan.period,
-                task_hint=plan.task,
+                plan=plan,
                 ctx=ctx,
-                generate_fn=tool_gen_hook,
             )
-            if gemini_answer is not None:
-                used_provider_text = True
-            else:
-                if fallback_reason and fallback_reason != "provider_unconfigured":
-                    used_fallback = True
-                await _execute_planned_tools()
-        else:
-            await _execute_planned_tools()
+            if provider_answer is None and provider_reason != "provider_unconfigured":
+                logger.warning("assistant_provider_failed req_id=%s reason=%s", req_id, provider_reason)
+                raise AssistantProviderError(provider_reason)
 
-        # Infer effective task if initial task was "clarify" but Gemini executed tools!
+        if provider_answer is None and plan.tool_calls:
+            async with Session() as tool_db:
+                for call in plan.tool_calls:
+                    await execute_tool(tool_db, ctx, call.name, call.args, default_period=plan.period)
+
+        # Infer effective task if initial task was "clarify" but NVIDIA executed tools!
         effective_task = plan.task
         if effective_task == "clarify" and ctx.results_by_tool:
             if "calculate_loan_scenario" in ctx.results_by_tool:
@@ -444,13 +373,18 @@ async def handle_chat_turn(
             custom_general_answer=plan.custom_general_answer,
         )
 
-        # Preserve Gemini validated explanation alongside deterministic structured blocks & values
-        final_content = gemini_answer if used_provider_text and gemini_answer else rendered["content"]
-        if effective_task == "clarify" and not rendered["clarification_needed"]:
-            pass
-
         inc_res = ctx.results_by_tool.get("get_income") or {}
         latest_inc = inc_res.get("latest") or {}
+        if effective_task == "income_summary" and (
+            not latest_inc.get("has_earnings_evidence") or latest_inc.get("missing_cost_coverage")
+        ):
+            provider_answer = None
+        comparison = ctx.results_by_tool.get("compare_periods") or {}
+        if effective_task == "period_compare" and (
+            comparison.get("current_is_missing") or comparison.get("prior_is_missing")
+        ):
+            provider_answer = None
+        final_content = provider_answer if provider_answer is not None else rendered["content"]
         async with Session() as cov_db:
             coverage = await compute_coverage(
                 cov_db,
@@ -532,7 +466,7 @@ async def handle_chat_turn(
                 period_start=plan.period.start_utc,
                 period_end=plan.period.end_inclusive_utc,
                 coverage_note=coverage.summary,
-                used_fallback=used_fallback,
+                used_fallback=False,
                 clarification_needed=rendered["clarification_needed"],
                 source_links_json=[l.model_dump(mode="json") for l in rendered["source_links"]],
                 memory_suggestion_json=(
@@ -584,26 +518,25 @@ async def handle_chat_turn(
 
         dur_total = int((time.perf_counter() - start_ts) * 1000)
         logger.info(
-            "assistant_turn req_id=%s task=%s tools=%s duration_ms=%d results=%d fallback=%s reason=%s",
+            "assistant_turn req_id=%s task=%s tools=%s duration_ms=%d results=%d",
             req_id,
             effective_task,
             [t.tool_name for t in ctx.traces],
             dur_total,
             sum(t.result_count for t in ctx.traces),
-            used_fallback,
-            fallback_reason or "none",
         )
         return res_out
 
-    except HTTPException:
-        raise
-    except Exception:
-        if body.client_message_id:
+    except Exception as exc:
+        if body.client_message_id and (
+            not isinstance(exc, HTTPException) or isinstance(exc, AssistantProviderError)
+        ):
             async with Session.begin() as fail_db:
                 await fail_db.execute(
                     delete(AssistantTurnReservation).where(
                         AssistantTurnReservation.owner == owner,
                         AssistantTurnReservation.client_message_id == body.client_message_id,
+                        AssistantTurnReservation.clear_generation == expected_clear_gen,
                         AssistantTurnReservation.status == "pending",
                     )
                 )

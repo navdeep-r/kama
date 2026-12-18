@@ -1,6 +1,7 @@
-"""Integration and grounding tests for Ask Kama assistant, FinMemory, and Gemini fallback."""
+"""Integration and grounding tests for Ask Kama, FinMemory, and NVIDIA."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -22,14 +23,41 @@ from app.models.income import (
     TransactionCorrection,
     TransactionObservation,
 )
-from app.services import assistant_provider
+from app.services.assistant import provider
 
 pytestmark = pytest.mark.anyio
 
 
+def _nvidia_reply(content):
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+def _nvidia_tool(name, arguments=None):
+    return {
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments or {})},
+                }],
+            }
+        }]
+    }
+
+
+def _required_model_call(payload):
+    system_message = payload["messages"][0]["content"]
+    context = json.loads(system_message.split("Conversation context: ", 1)[1])
+    call = context["required_reads"][0]
+    return _nvidia_tool(call["name"], call["arguments"])
+
+
 @pytest.fixture
 async def assistant_clients(clients, monkeypatch):
-    monkeypatch.setattr(settings, "gemini_api_key", None)
+    monkeypatch.setattr(settings, "nvidia_api_key", None)
     names = [c.username for c in clients]
     try:
         yield clients
@@ -78,6 +106,49 @@ async def test_assistant_requires_session(method, path):
         transport=httpx.ASGITransport(app=app), base_url="https://localhost"
     ) as c:
         assert (await c.request(method, path)).status_code == 401
+
+
+async def test_income_chat_reads_ledger_and_distinguishes_deposits_from_earnings(assistant_clients):
+    a, _, _ = assistant_clients
+    await a.open_account()
+    credit = await a.cash(240_000, path="deposits")
+    assert credit.status_code == 201
+    assert (await a.cash(160_000, path="deposits")).status_code == 201
+    assert (await a.cash(60_000, path="withdrawals")).status_code == 201
+
+    async def ask(client_message_id):
+        response = await a.post(
+            "/assistant/chat",
+            json={"message": "Total earnings", "client_message_id": client_message_id},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["assistant_message"]
+
+    missing = await ask("ledger_missing_income")
+    assert "couldn't determine your earnings" in missing["content"]
+    assert {
+        metric["label"]: metric["raw_paise"] for metric in missing["blocks"][0]["metrics"]
+    } == {"Money in": 0, "Deposits": 400_000, "Money out": 60_000}
+
+    # Simulate authoritative settlement metadata arriving after the initial sync.
+    async with Session.begin() as db:
+        await db.execute(
+            update(Entry).where(Entry.id == credit.json()["id"]).values(channel="MERCHANT_SETTLEMENT")
+        )
+
+    grounded = await ask("ledger_supported_income")
+    assert grounded["blocks"][0]["metrics"][0]["raw_paise"] == 240_000
+    summary = (await a.get("/income/summary")).json()
+    assert summary["gross_earnings"] == 240_000
+    assert summary["other_movement_total"] == 160_000
+    detail = await a.get(f"/income/transactions/{summary['gross_earnings_ids'][0]}")
+    assert detail.status_code == 200
+    assert any(
+        record["simulator_entry_id"] == credit.json()["id"]
+        for record in detail.json()["observations"]
+    )
+    repeated = await ask("ledger_repeat_income")
+    assert repeated["blocks"][0]["metrics"][0]["raw_paise"] == 240_000
 
 
 async def test_spending_follow_up_earnings_and_cross_user_isolation(
@@ -266,7 +337,7 @@ async def test_finmemory_confirmation_and_separate_clear_controls(assistant_clie
     assert (await a.get("/assistant/preferences")).json()["occupation"] is None
 
 
-async def test_malformed_and_hallucinated_model_output_triggers_fallback(
+async def test_malformed_and_hallucinated_model_output_returns_error(
     assistant_clients, monkeypatch
 ):
     a, _, _ = assistant_clients
@@ -275,55 +346,42 @@ async def test_malformed_and_hallucinated_model_output_triggers_fallback(
     assert (await a.cash(200_000, path="withdrawals")).status_code == 201
 
     # 1. Hallucinated rupee amount + forged source ID from model -> rejected by grounding guard
-    async def fake_hallucinated_provider(**kwargs):
-        return {
+    async def fake_hallucinated_provider(payload):
+        if payload["messages"][-1]["role"] != "tool":
+            return _required_model_call(payload)
+        return _nvidia_reply(json.dumps({
             "answer": "You spent ₹99,999.00 this month!",
             "cited_fact_ids": ["bank_entry:9999999"],
             "mentioned_amounts_paise": [9_999_900],
-            "clarification_question": None,
-        }
+        }))
 
-    monkeypatch.setattr(
-        assistant_provider, "call_gemini_provider", fake_hallucinated_provider
-    )
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_hallucinated_provider)
     r1 = await a.post(
         "/assistant/chat",
         json={"message": "Where did my money go this month?", "client_message_id": "halluc_1"},
     )
-    assert r1.status_code == 200
-    m1 = r1.json()["assistant_message"]
-    assert m1["used_fallback"] is True
-    assert "₹99,999.00" not in m1["content"]
-    assert "₹2,000.00" in m1["content"]
+    assert r1.status_code == 502
+    assert "₹99,999.00" not in r1.text
 
-    # 2. Malformed non-schema model output -> falls back safely
-    async def fake_malformed_provider(**kwargs):
+    # 2. Malformed output is returned as a safe request failure.
+    async def fake_malformed_provider(payload):
         return {"unexpected": 123}
 
-    monkeypatch.setattr(
-        assistant_provider, "call_gemini_provider", fake_malformed_provider
-    )
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_malformed_provider)
     r2 = await a.post(
         "/assistant/chat",
         json={"message": "What was my cash flow this month?", "client_message_id": "malform_1"},
     )
-    assert r2.status_code == 200
-    assert r2.json()["assistant_message"]["used_fallback"] is True
+    assert r2.status_code == 502
+    assert (await a.get("/assistant/chat")).json()["messages"] == []
 
     # 3. Valid grounded provider output -> accepted cleanly without fallback
-    async def fake_valid_provider(**kwargs):
-        ctx = kwargs["context"]
-        first_id = ctx.source_links[0].id
-        return {
-            "answer": "Your total money out this month is ₹2,000.00 from your simulator withdrawal.",
-            "cited_fact_ids": [first_id],
-            "mentioned_amounts_paise": [200_000],
-            "clarification_question": None,
-        }
+    async def fake_valid_provider(payload):
+        if payload["messages"][-1]["role"] != "tool":
+            return _required_model_call(payload)
+        return _nvidia_reply("Your total money out this month is ₹2,000.00.")
 
-    monkeypatch.setattr(
-        assistant_provider, "call_gemini_provider", fake_valid_provider
-    )
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_valid_provider)
     r3 = await a.post(
         "/assistant/chat",
         json={"message": "Where did my money go this month?", "client_message_id": "valid_1"},
@@ -347,6 +405,34 @@ async def test_malformed_and_hallucinated_model_output_triggers_fallback(
     )
     assert c1.status_code == 200 and c2.status_code == 200
     assert c1.json()["assistant_message"]["id"] == c2.json()["assistant_message"]["id"]
+
+
+async def test_nvidia_credit_limit_error_and_retry(assistant_clients, monkeypatch):
+    a, _, _ = assistant_clients
+    await a.open_account()
+    assert (await a.cash(4_200, path="deposits")).status_code == 201
+    turn = {"message": "What is my balance?", "client_message_id": "nim_quota_1"}
+
+    async def at_credit_limit(payload):
+        request = httpx.Request("POST", "https://nvidia.example/chat/completions")
+        httpx.Response(429, request=request).raise_for_status()
+
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", at_credit_limit)
+    failed = await a.post("/assistant/chat", json=turn)
+    assert failed.status_code == 429
+    assert failed.json() == {"detail": "Sorry, the credit limit has been reached for today."}
+    assert (await a.get("/assistant/chat")).json()["messages"] == []
+
+    async def successful_exchange(payload):
+        if payload["messages"][-1]["role"] != "tool":
+            return _nvidia_tool("get_balance")
+        return _nvidia_reply("Your total balance is ₹42.00.")
+
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", successful_exchange)
+    retried = await a.post("/assistant/chat", json=turn)
+    assert retried.status_code == 200, retried.text
+    assert "₹42.00" in retried.json()["assistant_message"]["content"]
+    assert len((await a.get("/assistant/chat")).json()["messages"]) == 2
 
 
 async def test_screenshot_two_turn_loan_regression(assistant_clients):
@@ -514,103 +600,54 @@ async def test_latest_vs_largest_ordering_and_followups(assistant_clients):
     assert sec_cat.json()["assistant_message"]["source_links"][0]["amount"] == 150_000
 
 
-async def test_gemini_tool_loop_wrong_label_guard_and_inflight_clear(assistant_clients, monkeypatch):
-    """Tests multi-round Gemini functionCall/thoughtSignature loop, unsupported tool, wrong label guard, and DELETE mid-flight."""
+async def test_nvidia_tool_loop_wrong_label_guard_and_inflight_clear(assistant_clients, monkeypatch):
+    """Tests multi-round NVIDIA tool call and result pairing, unsupported tool, wrong label guard, and DELETE mid-flight."""
     a, _, _ = assistant_clients
     await a.open_account()
     assert (await a.cash(600_000, path="deposits")).status_code == 201
     assert (await a.cash(120_000, path="withdrawals")).status_code == 201
 
-    monkeypatch.setattr(settings, "gemini_api_key", "mock-key-123456")
-
-    seen_signatures_echoed: list[str] = []
-    round_state = {"calls": 0}
+    tool_response_ids: list[str] = []
 
     async def fake_tool_exchange(payload):
-        round_state["calls"] += 1
-        contents = payload["contents"]
-        # First call returns a functionCall WITH thoughtSignature
-        if round_state["calls"] == 1:
-            return {
-                "candidates": [
-                    {
-                        "content": {
-                            "role": "model",
-                            "parts": [
-                                {
-                                    "thoughtSignature": "sig_opaque_xyz",
-                                    "functionCall": {"id": "call_1", "name": "get_balance", "args": {}},
-                                }
-                            ],
-                        }
-                    }
-                ]
-            }
-        # Verify thoughtSignature was preserved back to Gemini on round 2
-        for msg in contents:
-            for part in msg.get("parts", []):
-                if "thoughtSignature" in part:
-                    seen_signatures_echoed.append(part["thoughtSignature"])
-        return {
-            "candidates": [
-                {
-                    "content": {
-                        "role": "model",
-                        "parts": [{"text": "Your current total balance is ₹4,800.00 in your Kama account."}],
-                    }
-                }
-            ]
-        }
+        messages = payload["messages"]
+        if messages[-1]["role"] != "tool":
+            return _nvidia_tool("get_balance")
+        assert messages[-2]["tool_calls"][0]["id"] == "call_1"
+        tool_response_ids.append(messages[-1]["tool_call_id"])
+        return _nvidia_reply("Your current total balance is ₹4,800.00 in your Kama account.")
 
-    monkeypatch.setattr(assistant_provider, "call_gemini_generate_content", fake_tool_exchange)
-    r_ok = await a.post("/assistant/chat", json={"message": "What is my balance?", "client_message_id": "gem_bal_1"})
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_tool_exchange)
+    r_ok = await a.post("/assistant/chat", json={"message": "What is my balance?", "client_message_id": "nim_bal_1"})
     assert r_ok.status_code == 200
     assert r_ok.json()["assistant_message"]["used_fallback"] is False
-    assert seen_signatures_echoed == ["sig_opaque_xyz"]
+    assert tool_response_ids == ["call_1"]
     assert "₹4,800.00" in r_ok.json()["assistant_message"]["content"]
 
-    # Wrong label test: model swaps ₹6,000.00 (deposit) / ₹0.00 onto money_out when actual money out is ₹1,200.00 -> fallback!
+    # An incorrect money-out figure fails grounding.
     async def fake_wrong_label(payload):
-        return {
-            "candidates": [
-                {
-                    "content": {
-                        "role": "model",
-                        "parts": [{"text": "Your money out this month was ₹6,000.00."}],
-                    }
-                }
-            ]
-        }
+        if payload["messages"][-1]["role"] != "tool":
+            return _required_model_call(payload)
+        return _nvidia_reply("Your money out this month was ₹6,000.00.")
 
-    monkeypatch.setattr(assistant_provider, "call_gemini_generate_content", fake_wrong_label)
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_wrong_label)
     r_bad_lbl = await a.post(
         "/assistant/chat",
-        json={"message": "Where did my money go this month?", "client_message_id": "gem_wrong_lbl"},
+        json={"message": "Where did my money go this month?", "client_message_id": "nim_wrong_lbl"},
     )
-    assert r_bad_lbl.status_code == 200
-    assert r_bad_lbl.json()["assistant_message"]["used_fallback"] is True
-    assert "₹1,200.00" in r_bad_lbl.json()["assistant_message"]["content"]
+    assert r_bad_lbl.status_code == 502
+    assert "₹6,000.00" not in r_bad_lbl.text
 
-    # Unsupported tool attack -> fallback cleanly
+    # Unsupported tools fail before execution.
     async def fake_bad_tool(payload):
-        return {
-            "candidates": [
-                {
-                    "content": {
-                        "role": "model",
-                        "parts": [{"functionCall": {"name": "drop_all_tables", "args": {}}}],
-                    }
-                }
-            ]
-        }
+        return _nvidia_tool("unknown_tool")
 
-    monkeypatch.setattr(assistant_provider, "call_gemini_generate_content", fake_bad_tool)
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_bad_tool)
     r_bad_tool = await a.post(
         "/assistant/chat",
-        json={"message": "What was my cash flow?", "client_message_id": "gem_bad_tool"},
+        json={"message": "What was my cash flow?", "client_message_id": "nim_bad_tool"},
     )
-    assert r_bad_tool.status_code == 200
-    assert r_bad_tool.json()["assistant_message"]["used_fallback"] is True
+    assert r_bad_tool.status_code == 502
 
     # Historical text-only reply (no blocks_json) remains readable alongside v2 replies
     async with Session.begin() as db:
@@ -636,15 +673,13 @@ async def test_gemini_tool_loop_wrong_label_guard_and_inflight_clear(assistant_c
     release_ev = asyncio.Event()
 
     async def fake_slow_provider(payload):
+        if payload["messages"][-1]["role"] == "tool":
+            return _nvidia_reply("Your total balance is ₹4,800.00.")
         started_ev.set()
         await release_ev.wait()
-        return {
-            "candidates": [
-                {"content": {"role": "model", "parts": [{"text": "Late response after clear."}]}}
-            ]
-        }
+        return _nvidia_tool("get_balance")
 
-    monkeypatch.setattr(assistant_provider, "call_gemini_generate_content", fake_slow_provider)
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_slow_provider)
     inflight_task = asyncio.create_task(
         a.post("/assistant/chat", json={"message": "What is my balance?", "client_message_id": "inflight_clr_1"})
     )
@@ -660,25 +695,23 @@ async def test_gemini_tool_loop_wrong_label_guard_and_inflight_clear(assistant_c
 async def test_coverage_refresh_timeout_incomplete_trail_and_prompt_injection(
     assistant_clients, monkeypatch
 ):
-    """Covers empty data, timeout fallback, prompt injection / HTML strip, incomplete trail, and stale coverage update."""
+    """Covers a timeout, new imports, and incomplete review trails."""
     a, _, _ = assistant_clients
     await a.open_account()
 
-    # Empty data + timeout fallback
-    monkeypatch.setattr(settings, "gemini_api_key", "mock-key-timeout")
+    original_provider = provider.call_nvidia_chat_completions
 
     async def fake_timeout(payload):
         raise httpx.TimeoutException("timeout")
 
-    monkeypatch.setattr(assistant_provider, "call_gemini_generate_content", fake_timeout)
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", fake_timeout)
     empty_res = await a.post(
         "/assistant/chat",
         json={"message": "Where did my money go this month?", "client_message_id": "cov_empty"},
     )
-    assert empty_res.status_code == 200
-    m_empty = empty_res.json()["assistant_message"]
-    assert m_empty["used_fallback"] is True
-    assert "not connected yet" in (m_empty["coverage_note"] or "").lower()
+    assert empty_res.status_code == 504
+    assert (await a.get("/assistant/chat")).json()["messages"] == []
+    monkeypatch.setattr(provider, "call_nvidia_chat_completions", original_provider)
 
     # Import SMS delivery record + incomplete return leg + untrusted counterparty description
     now = datetime.now(UTC)

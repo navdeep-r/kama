@@ -27,6 +27,7 @@ interface AayVoiceSheetProps {
   voiceCaps: VoiceCapabilities;
   voiceError: string | null;
   voiceNotice: string | null;
+  failedTurn?: AssistantMessage;
   isSending: boolean;
   isSpeaking: boolean;
   isMuted: boolean;
@@ -35,6 +36,7 @@ interface AayVoiceSheetProps {
   onStopMic: () => Promise<void>;
   onCancelMic: () => Promise<void>;
   onSendDraft: () => Promise<void>;
+  onRetryFailed: (message: AssistantMessage) => Promise<void>;
   onReplayLast: () => Promise<void>;
   onStopSpeaking: () => Promise<void>;
   onToggleMute: () => Promise<void>;
@@ -53,6 +55,7 @@ export function AayVoiceSheet({
   voiceCaps,
   voiceError,
   voiceNotice,
+  failedTurn,
   isSending,
   isSpeaking,
   isMuted,
@@ -61,6 +64,7 @@ export function AayVoiceSheet({
   onStopMic,
   onCancelMic,
   onSendDraft,
+  onRetryFailed,
   onReplayLast,
   onStopSpeaking,
   onToggleMute,
@@ -226,6 +230,14 @@ export function AayVoiceSheet({
             </p>
           </div>
 
+          {failedTurn?.localError && (
+            <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 text-sm text-destructive">
+              <p>{failedTurn.localError}</p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => void onRetryFailed(failedTurn)}>
+                Retry
+              </Button>
+            </div>
+          )}
           {(voiceError || voiceNotice) && (
             <p
               className={`text-center text-xs ${

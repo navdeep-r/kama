@@ -336,6 +336,7 @@ export function useAskKama() {
           memory_suggestion: null,
           created_at: nowIso,
           localStatus: "sending",
+          localActionContext: options?.actionContext,
         };
         if (idx >= 0) {
           const copy = [...prev];
@@ -387,6 +388,7 @@ export function useAskKama() {
     async (failedMsg: AssistantMessage) => {
       await sendMessage(failedMsg.content, {
         clientMessageId: failedMsg.client_message_id || newIdempotencyKey(),
+        actionContext: failedMsg.localActionContext,
         retryTempId: failedMsg.id,
       });
     },

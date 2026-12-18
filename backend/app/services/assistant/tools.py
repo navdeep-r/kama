@@ -35,7 +35,7 @@ from app.services.income_calculation import (
     get_transaction_detail,
     resolve_ist_month_bounds,
 )
-from app.services.income_reconciliation import IST
+from app.services.income_reconciliation import IST, sync_simulator_entries
 from app.views.assistant import CoverageInfo, SourceLink
 
 logger = logging.getLogger("kama.assistant.tools")
@@ -144,26 +144,30 @@ TOOL_ARG_MODELS: dict[str, type[StrictToolArgs]] = {
 }
 
 
-GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
+TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "name": "get_balance",
         "description": "Get the user's current authenticated Kama INR account status and live balance.",
-        "parameters": {"type": "OBJECT", "properties": {}},
+        "parameters": {"type": "object", "properties": {}},
     },
     {
         "name": "find_transactions",
         "description": "Find transactions sorted by 'recent' (timestamp desc) or 'largest' (amount desc), filtered by date, direction, amount, category, payment method, or text query.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "scope": {"type": "STRING", "enum": ["auto", "kama_account", "combined"]},
-                "month": {"type": "STRING", "description": "YYYY-MM in Asia/Kolkata"},
-                "direction": {"type": "STRING", "enum": ["all", "credit", "debit"]},
-                "category": {"type": "STRING"},
-                "query": {"type": "STRING"},
-                "sort": {"type": "STRING", "enum": ["recent", "largest"]},
-                "limit": {"type": "INTEGER"},
-                "offset": {"type": "INTEGER"},
+                "scope": {"type": "string", "enum": ["auto", "kama_account", "combined"]},
+                "month": {"type": "string", "description": "YYYY-MM in Asia/Kolkata"},
+                "start_iso": {"type": "string"},
+                "end_iso": {"type": "string"},
+                "direction": {"type": "string", "enum": ["all", "credit", "debit"]},
+                "category": {"type": "string"},
+                "min_amount_paise": {"type": "integer"},
+                "max_amount_paise": {"type": "integer"},
+                "query": {"type": "string"},
+                "sort": {"type": "string", "enum": ["recent", "largest"]},
+                "limit": {"type": "integer"},
+                "offset": {"type": "integer"},
             },
         },
     },
@@ -171,13 +175,15 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "get_spending",
         "description": "Get outgoing spending totals, category shares, or documented business costs like fuel for the period.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "scope": {"type": "STRING", "enum": ["auto", "kama_account", "combined"]},
-                "month": {"type": "STRING"},
-                "group_by": {"type": "STRING", "enum": ["category", "day", "week", "month"]},
-                "cost_filter": {"type": "STRING"},
-                "limit_examples": {"type": "INTEGER"},
+                "scope": {"type": "string", "enum": ["auto", "kama_account", "combined"]},
+                "month": {"type": "string"},
+                "start_iso": {"type": "string"},
+                "end_iso": {"type": "string"},
+                "group_by": {"type": "string", "enum": ["category", "day", "week", "month"]},
+                "cost_filter": {"type": "string"},
+                "limit_examples": {"type": "integer"},
             },
         },
     },
@@ -185,10 +191,12 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "get_cashflow",
         "description": "Get money in, simulated deposits, money out, net change, and multi-month trend series.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "month": {"type": "STRING"},
-                "months_count": {"type": "INTEGER"},
+                "month": {"type": "string"},
+                "start_iso": {"type": "string"},
+                "end_iso": {"type": "string"},
+                "months_count": {"type": "integer"},
             },
         },
     },
@@ -196,11 +204,11 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "get_income",
         "description": "Get gross earnings, supported earnings, business costs, estimated net earnings, other movement, and review items in Asia/Kolkata months.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "month": {"type": "STRING"},
-                "months_count": {"type": "INTEGER"},
-                "cost_filter": {"type": "STRING"},
+                "month": {"type": "string"},
+                "months_count": {"type": "integer"},
+                "cost_filter": {"type": "string"},
             },
         },
     },
@@ -208,11 +216,11 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "explain_transaction",
         "description": "Explain a specific income transaction, bank entry, or current items under review / circular flows.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "transaction_id": {"type": "INTEGER"},
-                "kind": {"type": "STRING", "enum": ["income_tx", "bank_entry"]},
-                "month": {"type": "STRING"},
+                "transaction_id": {"type": "integer"},
+                "kind": {"type": "string", "enum": ["income_tx", "bank_entry"]},
+                "month": {"type": "string"},
             },
         },
     },
@@ -220,23 +228,27 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "get_commitments",
         "description": "Read active mandates, recorded debt payments, recent paid bills, and pending payment requests.",
         "parameters": {
-            "type": "OBJECT",
-            "properties": {"month": {"type": "STRING"}},
+            "type": "object",
+            "properties": {"month": {"type": "string"}},
         },
     },
     {
         "name": "calculate_loan_scenario",
         "description": "Compute reducing-balance monthly EMI, total interest, total repayment, tenure alternatives, and illustrative monthly income target.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "principal_paise": {"type": "INTEGER"},
-                "annual_rate_percent": {"type": "NUMBER"},
-                "tenure_months": {"type": "INTEGER"},
-                "budget_share_percent": {"type": "NUMBER"},
-                "existing_monthly_emis_paise": {"type": "INTEGER"},
-                "existing_emi_known": {"type": "BOOLEAN"},
-                "compare_personal_income": {"type": "BOOLEAN"},
+                "principal_paise": {"type": "integer"},
+                "annual_rate_percent": {"type": "number"},
+                "tenure_months": {"type": "integer"},
+                "budget_share_percent": {"type": "number"},
+                "existing_monthly_emis_paise": {"type": "integer"},
+                "existing_emi_known": {"type": "boolean"},
+                "existing_emi_source": {
+                    "type": "string", "enum": ["assumed_zero", "user_declared", "recorded_debt"]
+                },
+                "alternative_tenures_months": {"type": "array", "items": {"type": "integer"}},
+                "compare_personal_income": {"type": "boolean"},
             },
             "required": ["principal_paise"],
         },
@@ -245,12 +257,16 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "compare_periods",
         "description": "Compare spending, cash flow, or earned income across two periods (defaults to equivalent windows).",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "metric": {"type": "STRING", "enum": ["spending", "cashflow", "income"]},
-                "scope": {"type": "STRING", "enum": ["auto", "kama_account", "combined"]},
-                "current_month": {"type": "STRING"},
-                "prior_month": {"type": "STRING"},
+                "metric": {"type": "string", "enum": ["spending", "cashflow", "income"]},
+                "scope": {"type": "string", "enum": ["auto", "kama_account", "combined"]},
+                "current_month": {"type": "string"},
+                "prior_month": {"type": "string"},
+                "current_start_iso": {"type": "string"},
+                "current_end_iso": {"type": "string"},
+                "prior_start_iso": {"type": "string"},
+                "prior_end_iso": {"type": "string"},
             },
         },
     },
@@ -258,11 +274,12 @@ GEMINI_TOOL_DECLARATIONS: list[dict[str, Any]] = [
         "name": "calculate_goal_gap",
         "description": "Compute an earnings or savings gap against a defined rupee target and horizon using historical baseline.",
         "parameters": {
-            "type": "OBJECT",
+            "type": "object",
             "properties": {
-                "target_paise": {"type": "INTEGER"},
-                "horizon_days": {"type": "INTEGER"},
-                "target_kind": {"type": "STRING", "enum": ["earnings", "savings"]},
+                "target_paise": {"type": "integer"},
+                "horizon_days": {"type": "integer"},
+                "target_kind": {"type": "string", "enum": ["earnings", "savings"]},
+                "baseline_months": {"type": "integer"},
             },
             "required": ["target_paise"],
         },
@@ -293,6 +310,7 @@ class ToolExecutionContext:
     traces: list[ToolTraceItem] = field(default_factory=list)
     cache: dict[str, Any] = field(default_factory=dict)
     coverage: CoverageInfo | None = None
+    income_synced: bool = False
 
     def register_amount(self, paise: int | None, *, label: str | None = None) -> None:
         if paise is None:
@@ -461,6 +479,18 @@ async def execute_tool(
     t0 = time.perf_counter()
     count = 0
     try:
+        needs_income = (
+            tool_name in ("get_income", "explain_transaction", "calculate_goal_gap")
+            or (isinstance(args, ComparePeriodsArgs) and args.metric == "income")
+            or (isinstance(args, CalculateLoanScenarioArgs) and args.compare_personal_income)
+        )
+        if needs_income and not ctx.income_synced:
+            # Refresh the derived records before reading them. Commit the projection
+            # so source links remain available after the tool session closes.
+            await sync_simulator_entries(db, ctx.owner)
+            await db.commit()
+            ctx.income_synced = True
+
         if tool_name == "get_balance":
             res = await _tool_get_balance(db, ctx)
             count = res["account_count"]
@@ -981,6 +1011,7 @@ async def _tool_get_income(
                 "month": m,
                 "is_partial": m == now_m,
                 "has_records": s.total_bank_credits > 0 or s.business_costs > 0 or s.review_total > 0,
+                "has_earnings_evidence": bool(s.gross_earnings_ids),
                 "total_bank_credits_paise": s.total_bank_credits,
                 "gross_earnings_paise": s.gross_earnings,
                 "supported_earnings_paise": s.supported_earnings,
@@ -1058,7 +1089,9 @@ async def _tool_get_income(
         }
 
     # Complete-month average baseline for multi-month lookback (used in loan / trend comparisons)
-    complete_months = [m for m in month_summaries if not m["is_partial"] and m["has_records"]]
+    complete_months = [
+        m for m in month_summaries if not m["is_partial"] and m["has_earnings_evidence"]
+    ]
     baseline_avg_net = (
         round(sum(m["estimated_net_earnings_paise"] for m in complete_months) / len(complete_months))
         if complete_months
@@ -1074,11 +1107,21 @@ async def _tool_get_income(
     if baseline_avg_supported is not None:
         ctx.register_amount(baseline_avg_supported, label="baseline_avg_supported_earnings")
 
+    ledger_cashflow = None
+    if not latest_s.gross_earnings_ids:
+        bank_rows = await entry_totals(db, ctx.owner, latest_s.period_start, latest_s.period_end)
+        if bank_rows:
+            ledger_cashflow = {
+                "money_in_paise": sum(cr for cat, cr, _ in bank_rows if cat != "deposit"),
+                "deposits_paise": sum(cr for cat, cr, _ in bank_rows if cat == "deposit"),
+                "money_out_paise": sum(debit for _, _, debit in bank_rows),
+            }
     return {
         "ok": True,
         "month": target_month,
         "months": month_summaries,
         "latest": month_summaries[-1],
+        "ledger_cashflow": ledger_cashflow,
         "cost_filter_info": cost_filter_info,
         "complete_months_count": len(complete_months),
         "baseline_avg_net_paise": baseline_avg_net,
@@ -1457,7 +1500,7 @@ async def _tool_calculate_loan_scenario(
         baseline_complete_months = inc_hist["complete_months_count"]
         baseline_monthly_paise = inc_hist["baseline_avg_net_paise"]
         if baseline_monthly_paise is not None:
-            complete_names = [m["month"] for m in inc_hist["months"] if m["has_records"]]
+            complete_names = [m["month"] for m in inc_hist["months"] if m["has_earnings_evidence"]]
             baseline_label = f"Recorded average net ({', '.join(complete_names)} IST)"
             shortfall_paise = max(0, selected.target_monthly_income_paise - baseline_monthly_paise)
             ctx.register_amount(baseline_monthly_paise, label="baseline_monthly_income")
@@ -1468,7 +1511,7 @@ async def _tool_calculate_loan_scenario(
                 db, ctx, GetIncomeArgs(month=now_m, months_count=1), default_period
             )
             latest_curr = curr_inc["latest"]
-            if latest_curr["has_records"]:
+            if latest_curr["has_earnings_evidence"]:
                 baseline_label = f"Only partial current-month data ({now_m} IST) is available so far"
             else:
                 baseline_label = "No recorded monthly income history is available yet"
@@ -1562,8 +1605,8 @@ async def _tool_compare_periods(
         p_val = int(g_pri.summary.estimated_net_earnings)
         c_sec = int(g_cur.summary.gross_earnings)
         p_sec = int(g_pri.summary.gross_earnings)
-        p_missing = g_pri.summary.total_bank_credits == 0 and g_pri.summary.business_costs == 0
-        c_missing = g_cur.summary.total_bank_credits == 0 and g_cur.summary.business_costs == 0
+        p_missing = not g_pri.summary.gross_earnings_ids
+        c_missing = not g_cur.summary.gross_earnings_ids
         primary_label, secondary_label = "Estimated Net Earnings", "Gross Earnings"
     elif args.metric == "cashflow":
         c_rows = await entry_totals(db, ctx.owner, c_start, c_end - timedelta(microseconds=1))
@@ -1609,11 +1652,7 @@ async def _tool_compare_periods(
 
     delta = c_val - p_val
     pct_str: str | None = None
-    if p_missing and p_val == 0:
-        pct_str = None
-    elif p_val == 0:
-        pct_str = None
-    else:
+    if not p_missing and not c_missing and p_val != 0:
         pct_val = ((c_val - p_val) / abs(p_val)) * 100
         pct_str = format_percent(pct_val, places=1)
         ctx.allowed_percents.add(pct_str.lstrip("+"))
@@ -1658,7 +1697,7 @@ async def _tool_calculate_goal_gap(
     baseline_paise = inc["baseline_avg_net_paise"]
     if baseline_paise is None:
         latest = inc["latest"]
-        baseline_paise = int(latest["estimated_net_earnings_paise"]) if latest["has_records"] else None
+        baseline_paise = int(latest["estimated_net_earnings_paise"]) if latest["has_earnings_evidence"] else None
 
     ctx.register_amount(args.target_paise, label="goal_target")
     gap_paise = (

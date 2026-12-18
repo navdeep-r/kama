@@ -576,6 +576,8 @@ export function AskKamaScreen({
         voiceCaps={voiceCaps}
         voiceError={voiceError}
         voiceNotice={voiceNotice}
+        failedTurn={messages[messages.length - 1]?.localStatus === "failed"
+          ? messages[messages.length - 1] : undefined}
         isSending={isSending}
         isSpeaking={speakingMessageId !== null}
         isMuted={isMuted}
@@ -586,6 +588,7 @@ export function AskKamaScreen({
         onSendDraft={async () => {
           await sendMessage();
         }}
+        onRetryFailed={retryFailedTurn}
         onReplayLast={async () => {
           if (lastAssistantMessage) await playReply(lastAssistantMessage);
         }}
@@ -715,8 +718,8 @@ function MessageTurn({
           <span className="text-[10px] text-muted-foreground">Sending…</span>
         )}
         {message.localStatus === "failed" && (
-          <div className="flex items-center gap-2 text-[11px] text-destructive">
-            <span className="truncate max-w-[200px]">
+          <div role="status" className="flex max-w-[85%] flex-wrap items-center gap-x-3 text-xs text-destructive">
+            <span>
               {message.localError || "Failed to send"}
             </span>
             <button
@@ -755,11 +758,6 @@ function MessageTurn({
                 {message.period_month} (IST)
               </Badge>
             )
-          )}
-          {message.used_fallback && (
-            <Badge variant="secondary" className="text-[10px] font-normal">
-              Verified calculation
-            </Badge>
           )}
         </div>
 

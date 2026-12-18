@@ -64,12 +64,16 @@ export function ConnectedDataSheet({
     setBusyAction("sync");
     setStatusMessage(null);
     try {
-      await flushIncomeQueue(username, {
+      const result = await flushIncomeQueue(username, {
         includeSimulator: true,
         forceSimulatorSync: true,
       });
       await onRefreshSync();
-      setStatusMessage("Sync completed.");
+      setStatusMessage(
+        result.lastError || result.pendingCount || result.failedCount
+          ? `Sync incomplete. ${result.pendingCount} pending, ${result.failedCount} failed. Tap Sync again to retry.`
+          : "Sync completed.",
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "Sync failed.");
     } finally {
@@ -103,10 +107,12 @@ export function ConnectedDataSheet({
       });
       const obs = scanned.transactions.map(mapSmsToObservation);
       enqueueObservations(username, obs);
-      await flushIncomeQueue(username, { includeSimulator: true });
+      const result = await flushIncomeQueue(username, { includeSimulator: true });
       await onRefreshSync();
       setStatusMessage(
-        `Scanned & synced ${obs.length} normalized SMS record(s). Raw SMS bodies stayed on device.`
+        result.sms.pendingCount || result.sms.failedCount
+          ? `Scanned ${obs.length} payment records. ${result.sms.pendingCount} pending, ${result.sms.failedCount} failed.`
+          : `Scanned ${obs.length} payment records. SMS sync is up to date.`
       );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : "SMS scan unavailable.");
