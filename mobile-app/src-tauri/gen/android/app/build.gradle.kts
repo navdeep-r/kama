@@ -28,7 +28,7 @@ android {
     signingConfigs {
         create("release") {
             val ksFile = file("release-keystore.jks")
-            if (ksFile.exists()) {
+            if (ksFile.exists() && ksFile.length() > 0) {
                 storeFile = ksFile
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
@@ -51,7 +51,7 @@ android {
         }
         getByName("release") {
             val releaseKs = file("release-keystore.jks")
-            if (releaseKs.exists()) {
+            if (releaseKs.exists() && releaseKs.length() > 0) {
                 signingConfig = signingConfigs.getByName("release")
             }
             optimization {

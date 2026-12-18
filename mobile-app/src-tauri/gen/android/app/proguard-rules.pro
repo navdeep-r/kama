@@ -19,3 +19,16 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Kama Tauri plugins and callbacks (including private @ActivityCallback methods)
+-keep @app.tauri.annotation.TauriPlugin class com.khacks.mobileapp.** {
+  @app.tauri.annotation.Command <methods>;
+  @app.tauri.annotation.PermissionCallback <methods>;
+  @app.tauri.annotation.ActivityCallback <methods>;
+  @app.tauri.annotation.Permission <methods>;
+  public <init>(...);
+}
+
+-keep @app.tauri.annotation.InvokeArg class com.khacks.mobileapp.** {
+  *;
+}

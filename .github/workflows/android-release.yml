@@ -2,6 +2,8 @@ name: Android APK Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -10,9 +12,17 @@ on:
         description: "Version to stamp (e.g. 0.1.0). Leave empty to use tauri.conf.json"
         required: false
         type: string
+      api_base_url:
+        description: "Override VITE_API_BASE_URL (defaults to repo variable or .env.production)"
+        required: false
+        type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-android-apk:
@@ -91,6 +101,26 @@ jobs:
             '
           fi
 
+      - name: Resolve mobile API environment
+        env:
+          INPUT_API_BASE_URL: ${{ inputs.api_base_url }}
+          VAR_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          if [ -n "$INPUT_API_BASE_URL" ]; then
+            API_URL="$INPUT_API_BASE_URL"
+          elif [ -n "$VAR_API_BASE_URL" ]; then
+            API_URL="$VAR_API_BASE_URL"
+          else
+            API_URL="$(grep -E '^VITE_API_BASE_URL=' .env.production | head -n 1 | cut -d '=' -f 2- | tr -d '\r')"
+          fi
+          API_URL="$(printf '%s' "$API_URL" | tr -d '\r' | sed 's:/*$::')"
+          if [ -z "$API_URL" ]; then
+            echo "::error::VITE_API_BASE_URL could not be resolved."
+            exit 1
+          fi
+          echo "VITE_API_BASE_URL=$API_URL" >> "$GITHUB_ENV"
+          echo "Resolved VITE_API_BASE_URL=$API_URL"
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
@@ -98,6 +128,10 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing; cannot sign release APK."
+            exit 1
+          fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > src-tauri/gen/android/app/release-keystore.jks
 
       - name: Build signed arm64 Android APK
@@ -107,10 +141,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: pnpm tauri android build --apk --target aarch64 --ci
 
-      - name: Collect signed release APK
+      - name: Verify embedded API configuration and collect signed APK
         run: |
+          if ! grep -rqF "$VITE_API_BASE_URL" dist/assets/; then
+            echo "::error::Built frontend bundle does not contain VITE_API_BASE_URL ($VITE_API_BASE_URL)."
+            exit 1
+          fi
           mkdir -p release-apks
-          find src-tauri/gen/android/app/build/outputs/apk -name "*-release.apk" -exec cp {} release-apks/ \;
+          VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("src-tauri/tauri.conf.json","utf8")).version)')
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*-release.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "::error::No signed release APK found."
+            exit 1
+          fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            cp "$APK" "release-apks/kama-v${VERSION}-arm64-release.apk"
+          else
+            cp "$APK" "release-apks/kama-arm64-release.apk"
+          fi
           ls -lh release-apks/
 
       - name: Upload APK artifact
@@ -125,3 +173,23 @@ jobs:
         with:
           files: mobile-app/release-apks/*.apk
           generate_release_notes: true
+
+      - name: Move latest-apk tag to current commit (on main push)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git tag -f latest-apk "${{ github.sha }}"
+          git push -f origin refs/tags/latest-apk
+
+      - name: Publish rolling downloadable APK release (on main push)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Kama Android APK (Latest)
+          body: |
+            Automated signed Android arm64 release APK built from `main` (`${{ github.sha }}`).
+            - API Base URL: `${{ env.VITE_API_BASE_URL }}`
+          prerelease: true
+          make_latest: "false"
+          overwrite_files: true
+          files: mobile-app/release-apks/*.apk

@@ -14,7 +14,7 @@
         { "url": "http://127.0.0.1:*/**" },
         { "url": "http://localhost:*/**" },
         { "url": "http://*:*/**" },
-        { "url": "https://recipient-gizmo-ecology.ngrok-free.dev/*" }
+        { "url": "https://recipient-gizmo-ecology.ngrok-free.dev/**" }
       ]
     }
   ]
